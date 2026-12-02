@@ -27,6 +27,14 @@ it('separates MCP cache entries by case-insensitive fixed headers', async () => 
   const boundB = await core.mcp('test', { credentialName: 'key-b' });
   expect(boundA).not.toBe(boundB); expect(boundA).not.toBe(plain);
   expect(await core.mcp('test', { credentialName: ' key-a ' })).toBe(boundA);
+  const autoExplicit = await core.mcp('test', { versionNegotiation: { mode: 'auto' } });
+  const legacyMode = await core.mcp('test', { versionNegotiation: { mode: 'legacy' } });
+  const pinnedMode = await core.mcp('test', { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  expect(autoExplicit).toBe(plain);
+  expect(legacyMode).not.toBe(plain);
+  expect(pinnedMode).not.toBe(plain);
+  expect(pinnedMode).not.toBe(legacyMode);
+  expect(await core.mcp('test', { versionNegotiation: { mode: { pin: ' 2026-07-28 ' } } })).toBe(pinnedMode);
 });
 async function config(url: string) {
   const dir = await mkdtemp(join(tmpdir(), 'agentcore-core-')); dirs.push(dir);

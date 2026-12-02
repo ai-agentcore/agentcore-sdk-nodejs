@@ -2,14 +2,21 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import {
+  Server as ModernServer,
+  createMcpHandler,
+  ProtocolError as ServerProtocolError,
+  INVALID_PARAMS,
+} from '@modelcontextprotocol/server';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MCPClient, mcpServerURL } from '../src/mcp/client';
+import { MCPClient, ProtocolError, SdkError, SdkHttpError, mcpServerURL } from '../src/mcp';
+import { ConfigError } from '../src/errors';
 import { parseAgentConfigMapping } from '../src/runtime/config';
 import { configMapping, httpServer } from './helpers';
-import { nullLogger } from '../src/logging';
+import { nullLogger, type LogFields } from '../src/logging';
 import { RequestContext, currentContext, useContext } from '../src/runtime/context';
 import { AgentCoreServer } from '../src/server';
 import { AgentInvoker } from '../src/server/invoker';
@@ -221,8 +228,8 @@ describe('official MCP Streamable HTTP', () => {
     expect(endpoint.initialized()).toBe(3);
   });
   it.each<Record<string, string>>([
-    { aUtHoRiZaTiOn: 'replacement' }, { 'MCP-Session-ID': 'replacement' }, { Host: 'other' },
-    { 'X-Test': 'one', 'x-test': 'two' }, { 'X-Test': 'unsafe\r\nvalue' },
+    { aUtHoRiZaTiOn: 'replacement' }, { 'MCP-Session-ID': 'replacement' }, { 'MCP-Method': 'tools/call' },
+    { 'mcp-name': 'other' }, { Host: 'other' }, { 'X-Test': 'one', 'x-test': 'two' }, { 'X-Test': 'unsafe\r\nvalue' },
   ])('rejects invalid managed headers %j', (headers) => {
     expect(() => MCPClient.platform(parseAgentConfigMapping(configMapping()),
       { name: 'test-mcp', mcpServerId: 'mcp-1', protocol: 'HTTP', type: 'CUSTOM', status: 'RUNNING' },
@@ -254,7 +261,8 @@ describe('official MCP Streamable HTTP', () => {
     const endpoint = await fixture(); const config = configMapping(); config.spec.mcp.gatewayUrl = `${endpoint.url}/mcp-servers`;
     const client = MCPClient.platform(parseAgentConfigMapping(config), { name: 'test-mcp', mcpServerId: 'mcp-1', protocol: 'SSE', type: 'CUSTOM', status: 'RUNNING' }); clients.push(client);
     await client.listTools();
-    expect(endpoint.calls[0]).toMatchObject({ method: 'POST', rpc: 'initialize', path: '/mcp-servers/mcp-1', authorization: 'Bearer consumer-secret' });
+    expect(endpoint.calls[0]).toMatchObject({ method: 'POST', rpc: 'server/discover', path: '/mcp-servers/mcp-1', authorization: 'Bearer consumer-secret' });
+    expect(endpoint.calls[1]).toMatchObject({ method: 'POST', rpc: 'initialize', path: '/mcp-servers/mcp-1', authorization: 'Bearer consumer-secret' });
     for (const prefix of ['', '/mcp', '/mcp-servers']) expect(mcpServerURL(endpoint.url + prefix, 'mcp-1')).toBe(`${endpoint.url}/mcp-servers/mcp-1`);
   });
   it('invalidates a lost session and resolves new direct credentials on the next call without replaying the failed call', async () => {
@@ -269,7 +277,7 @@ describe('official MCP Streamable HTTP', () => {
   });
   it('keeps a usable session after tool application errors', async () => {
     const endpoint = await fixture(); const client = MCPClient.direct({ url: endpoint.url }); clients.push(client);
-    await expect(client.callTool('invalid', {})).rejects.toBeInstanceOf(McpError);
+    await expect(client.callTool('invalid', {})).rejects.toBeInstanceOf(ProtocolError);
     expect((await client.callTool('business-error', {})).isError).toBe(true);
     await client.listTools(); expect(endpoint.initialized()).toBe(1);
   });
@@ -332,3 +340,210 @@ it('supports a real stdio server process', async () => {
   expect((await client.listTools())[0]!.name).toBe('echo');
   expect(await client.callTool('echo', { value: 'stdio' })).toMatchObject({ content: [{ text: '{"value":"stdio"}' }] });
 }, 10_000);
+
+async function modernFixture(options: { legacy?: 'reject' } = {}) {
+  const handler = createMcpHandler(() => {
+    const server = new ModernServer({ name: 'modern-test-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler('tools/list', async (request) => ({
+      tools: [{ name: request.params?.cursor ? 'second' : 'echo', description: 'Modern echo', inputSchema: { type: 'object' as const } }],
+      nextCursor: request.params?.cursor ? undefined : 'next',
+    }));
+    server.setRequestHandler('tools/call', async (request) => {
+      if (request.params.name === 'invalid') throw new ServerProtocolError(INVALID_PARAMS, 'bad arguments');
+      return { content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }], isError: request.params.name === 'business-error' };
+    });
+    return server;
+  }, options.legacy ? { legacy: options.legacy } : undefined);
+  const calls: Array<{
+    path: string;
+    method?: string;
+    rpc?: string;
+    protocolVersion?: string | string[];
+    mcpMethod?: string | string[];
+    mcpName?: string | string[];
+    authorization?: string;
+    wat?: string | string[];
+  }> = [];
+  const endpoint = await httpServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      const raw = Buffer.concat(chunks);
+      const bodyText = raw.length ? raw.toString('utf8') : '';
+      const message = bodyText ? JSON.parse(bodyText) as { method?: string } : undefined;
+      calls.push({
+        path: req.url!,
+        method: req.method,
+        rpc: message?.method,
+        protocolVersion: req.headers['mcp-protocol-version'],
+        mcpMethod: req.headers['mcp-method'],
+        mcpName: req.headers['mcp-name'],
+        authorization: req.headers.authorization,
+        wat: req.headers['x-agentcore-accessor-wat'],
+      });
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers.set(key, value);
+        else if (Array.isArray(value)) for (const item of value) headers.append(key, item);
+      }
+      const webRequest = new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method,
+        headers,
+        body: req.method === 'GET' || req.method === 'HEAD' || !raw.length ? undefined : raw,
+      });
+      const response = await handler.fetch(webRequest);
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })().catch((error: unknown) => { if (!res.headersSent) res.statusCode = 500; res.end(String(error)); });
+  });
+  endpoints.push({
+    ...endpoint,
+    close: async () => { await handler.close(); await endpoint.close(); },
+  });
+  return { url: endpoint.url, calls };
+}
+
+describe('modern and dual-era MCP negotiation', () => {
+  it('connects to modern-only HTTP servers by default (auto) with SEP-2243 headers, pagination, WAT isolation, and structured logs', async () => {
+    const endpoint = await modernFixture({ legacy: 'reject' });
+    const mapping = configMapping(); mapping.spec.mcp.gatewayUrl = endpoint.url;
+    const events: Array<{ level: string; event: string; fields?: LogFields }> = [];
+    const logger = {
+      ...nullLogger,
+      info: (event: string, fields?: LogFields) => { events.push({ level: 'info', event, fields }); },
+      warn: (event: string, fields?: LogFields) => { events.push({ level: 'warn', event, fields }); },
+    };
+    const client = MCPClient.platform(parseAgentConfigMapping(mapping),
+      { name: 'travel', mcpServerId: 'mcp-modern', protocol: 'StreamableHTTP', type: 'DIRECT_PROXY', status: 'READY' },
+      { logger });
+    clients.push(client);
+
+    const tools = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(['echo', 'second']);
+    expect(await client.callTool('echo', { city: 'shanghai' })).toMatchObject({
+      content: [{ text: '{"city":"shanghai"}' }],
+    });
+    await expect(client.callTool('invalid', {})).rejects.toBeInstanceOf(ProtocolError);
+    expect((await client.callTool('business-error', {})).isError).toBe(true);
+    await useContext(new RequestContext({ 'X-AgentCore-Accessor-WAT': 'modern-wat' }), async () => {
+      expect(await client.callTool('echo', { scoped: true })).toMatchObject({ content: [{ text: '{"scoped":true}' }] });
+    });
+    await client.close();
+
+    expect(endpoint.calls.some((call) => call.rpc === 'server/discover')).toBe(true);
+    expect(endpoint.calls.some((call) => call.rpc === 'initialize')).toBe(false);
+    expect(endpoint.calls.some((call) => call.method === 'DELETE')).toBe(false);
+    const toolCall = endpoint.calls.find((call) => call.rpc === 'tools/call' && call.wat === undefined);
+    expect(toolCall).toMatchObject({
+      protocolVersion: '2026-07-28',
+      mcpMethod: 'tools/call',
+      mcpName: 'echo',
+      authorization: 'Bearer consumer-secret',
+    });
+    expect(endpoint.calls.filter((call) => call.wat === 'modern-wat').map((call) => call.rpc)).toContain('tools/call');
+
+    const opened = events.find((e) => e.event === 'agentcore.mcp.session.open.succeeded');
+    expect(opened?.fields).toMatchObject({ mcpServerId: 'mcp-modern', protocolEra: 'modern', protocolVersion: '2026-07-28' });
+    const businessErrLog = events.find((e) => e.event === 'agentcore.mcp.request.succeeded' && e.fields?.isError === true);
+    expect(businessErrLog?.fields).toMatchObject({ operation: 'call_tool', protocolEra: 'modern', isError: true });
+    const protocolErrLog = events.find((e) => e.event === 'agentcore.mcp.request.failed');
+    expect(protocolErrLog?.fields).toMatchObject({ operation: 'call_tool', protocolEra: 'modern', errorCode: INVALID_PARAMS });
+  });
+
+  it('supports explicit pin and rejects legacy mode against a modern-only HTTP server', async () => {
+    const endpoint = await modernFixture({ legacy: 'reject' });
+    const pinned = MCPClient.direct({ url: endpoint.url, versionNegotiation: { mode: { pin: '2026-07-28' } } }); clients.push(pinned);
+    expect((await pinned.listTools()).map((tool) => tool.name)).toEqual(['echo', 'second']);
+    expect(await pinned.callTool('echo', { pinned: true })).toMatchObject({ content: [{ text: '{"pinned":true}' }] });
+
+    const legacy = MCPClient.direct({ url: endpoint.url, versionNegotiation: { mode: 'legacy' } }); clients.push(legacy);
+    await expect(legacy.listTools()).rejects.toThrow();
+  });
+
+  it('negotiates modern on dual-era servers with auto and honors explicit legacy mode without discover', async () => {
+    const endpoint = await modernFixture();
+    const eras: Array<string | undefined> = [];
+    const captureLogger = { ...nullLogger, info: (event: string, fields?: LogFields) => {
+      if (event === 'agentcore.mcp.session.open.succeeded') eras.push(String(fields?.protocolEra));
+    } };
+    const autoClient = MCPClient.direct({ url: endpoint.url, logger: captureLogger }); clients.push(autoClient);
+    await autoClient.listTools();
+    expect(eras[0]).toBe('modern');
+
+    const beforeLegacy = endpoint.calls.length;
+    const legacyClient = MCPClient.direct({ url: endpoint.url, versionNegotiation: { mode: 'legacy' }, logger: captureLogger }); clients.push(legacyClient);
+    expect((await legacyClient.listTools()).map((tool) => tool.name)).toEqual(['echo', 'second']);
+    expect(eras[1]).toBe('legacy');
+    const legacyCalls = endpoint.calls.slice(beforeLegacy);
+    expect(legacyCalls[0]?.rpc).toBe('initialize');
+    expect(legacyCalls.some((call) => call.rpc === 'server/discover')).toBe(false);
+  });
+
+  it('skips server/discover on legacy-only v1 servers when mode is legacy and rejects pinned modern mode', async () => {
+    const endpoint = await fixture();
+    const legacyClient = MCPClient.direct({ url: endpoint.url, versionNegotiation: { mode: 'legacy' } }); clients.push(legacyClient);
+    expect((await legacyClient.listTools()).map((tool) => tool.name)).toEqual(['echo', 'second']);
+    expect(endpoint.calls[0]?.rpc).toBe('initialize');
+    expect(endpoint.calls.some((call) => call.rpc === 'server/discover')).toBe(false);
+
+    const pinnedClient = MCPClient.direct({ url: endpoint.url, versionNegotiation: { mode: { pin: '2026-07-28' } } }); clients.push(pinnedClient);
+    await expect(pinnedClient.listTools()).rejects.toBeInstanceOf(SdkError);
+  });
+
+  it.each([401, 500])('does not fall back to legacy initialize when HTTP %i is returned during auto probe', async (status) => {
+    const methods: string[] = [];
+    const endpoint = await httpServer((req, res) => {
+      void (async () => {
+        let body = ''; for await (const chunk of req) body += String(chunk);
+        const message = body ? JSON.parse(body) as { method?: string } : undefined;
+        if (message?.method) methods.push(message.method);
+        res.statusCode = status;
+        res.end('error');
+      })();
+    }); endpoints.push(endpoint);
+    const failedLogs: LogFields[] = [];
+    const client = MCPClient.direct({
+      url: endpoint.url,
+      logger: { ...nullLogger, warn: (event, fields) => { if (event === 'agentcore.mcp.request.failed' && fields) failedLogs.push(fields); } },
+    }); clients.push(client);
+    await expect(client.listTools()).rejects.toBeInstanceOf(SdkHttpError);
+    expect(methods).toEqual(['server/discover']);
+  });
+
+  it('supports modern-only stdio servers with auto and pin and rejects legacy mode', async () => {
+    const script = fileURLToPath(new URL('./fixtures/modern-mcp-server.mjs', import.meta.url));
+    const autoClient = MCPClient.direct({ transport: 'stdio', server: { command: process.execPath, args: [script] } }); clients.push(autoClient);
+    expect((await autoClient.listTools())[0]!.name).toBe('echo');
+    expect(await autoClient.callTool('echo', { mode: 'modern-stdio' })).toMatchObject({
+      content: [{ text: '{"mode":"modern-stdio"}' }],
+    });
+    await autoClient.close();
+
+    const pinnedClient = MCPClient.direct({
+      transport: 'stdio',
+      server: { command: process.execPath, args: [script] },
+      versionNegotiation: { mode: { pin: '2026-07-28' } },
+    }); clients.push(pinnedClient);
+    expect((await pinnedClient.listTools())[0]!.name).toBe('echo');
+    await pinnedClient.close();
+
+    const legacyClient = MCPClient.direct({
+      transport: 'stdio',
+      server: { command: process.execPath, args: [script] },
+      versionNegotiation: { mode: 'legacy' },
+    }); clients.push(legacyClient);
+    await expect(legacyClient.listTools()).rejects.toThrow();
+  }, 15_000);
+
+  it('validates versionNegotiation options and rejects non-legacy negotiation on SSE', () => {
+    expect(() => MCPClient.direct({ url: 'https://example.com/sse', transport: 'sse', versionNegotiation: { mode: 'auto' } })).toThrow(ConfigError);
+    expect(() => MCPClient.direct({ url: 'https://example.com/sse', transport: 'sse', versionNegotiation: { mode: { pin: '2026-07-28' } } })).toThrow(ConfigError);
+    expect(() => MCPClient.direct({ url: 'https://example.com/mcp', versionNegotiation: { mode: { pin: '   ' } } })).toThrow(ConfigError);
+    expect(() => MCPClient.direct({ url: 'https://example.com/mcp', versionNegotiation: { mode: 'invalid' as 'auto' } })).toThrow(ConfigError);
+    expect(() => MCPClient.direct({ url: 'https://example.com/mcp', versionNegotiation: { mode: 'auto', probe: { timeoutMs: 0 } } })).toThrow(ConfigError);
+    expect(() => MCPClient.direct({ url: 'https://example.com/mcp', versionNegotiation: { mode: 'auto', probe: { maxRetries: -1 } } })).toThrow(ConfigError);
+    const validSse = MCPClient.direct({ url: 'https://example.com/sse', transport: 'sse', versionNegotiation: { mode: 'legacy' } });
+    clients.push(validSse);
+  });
+});

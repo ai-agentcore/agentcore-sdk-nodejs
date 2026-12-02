@@ -24,6 +24,9 @@ test('packed ESM and CJS consumers share classes and request context across subp
       assert.ok(skill.skillTools([])[0] instanceof root.Tool);
       assert.equal(typeof model.ModelClient.direct, 'function');
       assert.equal(typeof mcp.MCPClient.direct, 'function');
+      assert.equal(typeof mcp.ProtocolError, 'function');
+      assert.equal(typeof mcp.SdkError, 'function');
+      assert.equal(typeof mcp.SdkHttpError, 'function');
       assert.ok(!JSON.stringify(new auth.BoundCredential('provider', 'secret-value')).includes('secret-value'));
       assert.throws(() => require.resolve('@langchain/core/messages'), { code: 'MODULE_NOT_FOUND' });
       assert.throws(() => require.resolve('langchain'), { code: 'MODULE_NOT_FOUND' });
@@ -48,8 +51,12 @@ test('packed ESM and CJS consumers share classes and request context across subp
     run(process.execPath, ['consumer.mjs'], temp);
     run(process.execPath, ['consumer.cjs'], temp);
     writeFileSync(join(temp, 'consumer.ts'), `import { AgentCore, AccessKeyCredential } from 'alibabacloud-agentcore-sdk';
+      import { ProtocolError, SdkError, SdkHttpError, type VersionNegotiationOptions } from 'alibabacloud-agentcore-sdk/mcp';
       import type { MemoryScope } from 'alibabacloud-agentcore-sdk/memory';
       const core = new AgentCore({ workspaceId: 'ws', regionId: 'cn-hangzhou', accessKeyCredential: new AccessKeyCredential({ accessKeyId: 'ak', accessKeySecret: 'sk' }) });
+      const negotiation: VersionNegotiationOptions = { mode: 'auto' };
+      void core.directMCP({ url: 'https://example.com/mcp', versionNegotiation: negotiation });
+      void ProtocolError; void SdkError; void SdkHttpError;
       const scope: MemoryScope = { userId: 'u' };
       void core.memoryStore('mem').addMemories({ scope, text: 'fact' });
       void core.memoryStore('mem').addMemories({ text: 'default scope' });

@@ -7,7 +7,7 @@ import { ConfigError, ResourceNotConfiguredError } from './errors';
 import { nullLogger, type Logger } from './logging';
 import { ModelClient, type DirectModelOptions } from './model/client';
 import { ProviderModelClient, type DirectProviderOptions } from './model/provider';
-import { MCPClient, type DirectMCPOptions, type ManagedMCPOptions } from './mcp/client';
+import { MCPClient, normalizeVersionNegotiation, type DirectMCPOptions, type ManagedMCPOptions } from './mcp/client';
 import { mergeMCPHeaders } from './mcp/headers';
 import { createRuntimeSource, DebugRuntimeSource } from './runtime/debug';
 import { requiredString, type AgentConfig } from './runtime/config';
@@ -153,23 +153,24 @@ export class AgentCore {
   }
   async mcp(name: string, options: ManagedMCPOptions = {}): Promise<MCPClient> {
     this.ensureOpen();
-    const { headers, credentialName: suppliedCredentialName, ...timeouts } = options;
+    const { headers, credentialName: suppliedCredentialName, versionNegotiation: rawVersionNegotiation, ...timeouts } = options;
     const credentialName = suppliedCredentialName?.trim();
     if (credentialName !== undefined && !credentialName) throw new TypeError('credential name must not be empty');
     const customHeaders = mergeMCPHeaders({}, headers);
+    const versionNegotiation = normalizeVersionNegotiation(rawVersionNegotiation, 'streamable-http');
     const runtime = await this.ensureRuntime();
     const control = this.requireControlPlane();
     // Cache keys must not expose header values when the Core object is inspected.
     const headerKey = createHash('sha256').update(JSON.stringify(
       Object.entries(customHeaders).sort(([left], [right]) => left.localeCompare(right)),
     )).digest('hex');
-    const key = JSON.stringify([name, credentialName, timeouts.sessionMs, timeouts.metadataMs, timeouts.toolMs, headerKey]);
+    const key = JSON.stringify([name, credentialName, timeouts.sessionMs, timeouts.metadataMs, timeouts.toolMs, versionNegotiation, headerKey]);
     const cached = this.mcps.get(key);
     if (cached) return cached;
     const request = (async () => {
       const descriptor = await control.resolveMCP(name);
       this.ensureOpen();
-      return MCPClient.platform(runtime.config, descriptor, { ...timeouts, headers: customHeaders, logger: this.logger,
+      return MCPClient.platform(runtime.config, descriptor, { ...timeouts, versionNegotiation, headers: customHeaders, logger: this.logger,
         credentialHeadersProvider: credentialName === undefined ? undefined : async () =>
           (await this.credentials.getForMCP(credentialName, descriptor.mcpServerId)).asHeaders(),
       });

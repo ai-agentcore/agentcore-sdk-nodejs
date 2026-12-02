@@ -6,6 +6,8 @@ const transportHeaders = new Set([
   'x-agentcore-accessor-wat', 'x-agentcore-accessor-jwt', 'x-agentcore-accessor-matrixid',
 ]);
 
+const protectedPrefixes = ['mcp-param-'];
+
 /** Copy fixed headers, rejecting case-insensitive credential/transport conflicts. */
 export function mergeMCPHeaders(base: Readonly<Record<string, string>>, custom?: Readonly<Record<string, string>>): Record<string, string> {
   const result = { ...base };
@@ -17,7 +19,7 @@ export function mergeMCPHeaders(base: Readonly<Record<string, string>>, custom?:
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) throw new ConfigError('Invalid MCP header name');
     if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) throw new ConfigError('MCP header values must be strings without control characters');
     const folded = name.toLowerCase();
-    if (protectedNames.has(folded)) throw new ConfigError(`MCP header is protected: ${folded}`);
+    if (protectedNames.has(folded) || protectedPrefixes.some((prefix) => folded.startsWith(prefix))) throw new ConfigError(`MCP header is protected: ${folded}`);
     if (seen.has(folded)) throw new ConfigError(`Duplicate MCP header: ${folded}`);
     seen.add(folded);
     Object.defineProperty(result, folded, { value, enumerable: true, configurable: true, writable: true });

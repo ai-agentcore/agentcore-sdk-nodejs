@@ -229,7 +229,8 @@ describe('official MCP Streamable HTTP', () => {
   });
   it.each<Record<string, string>>([
     { aUtHoRiZaTiOn: 'replacement' }, { 'MCP-Session-ID': 'replacement' }, { 'MCP-Method': 'tools/call' },
-    { 'mcp-name': 'other' }, { Host: 'other' }, { 'X-Test': 'one', 'x-test': 'two' }, { 'X-Test': 'unsafe\r\nvalue' },
+    { 'mcp-name': 'other' }, { 'Mcp-Param-Tenant': 'forged' }, { 'mcp-param-region': 'forged' },
+    { Host: 'other' }, { 'X-Test': 'one', 'x-test': 'two' }, { 'X-Test': 'unsafe\r\nvalue' },
   ])('rejects invalid managed headers %j', (headers) => {
     expect(() => MCPClient.platform(parseAgentConfigMapping(configMapping()),
       { name: 'test-mcp', mcpServerId: 'mcp-1', protocol: 'HTTP', type: 'CUSTOM', status: 'RUNNING' },
@@ -545,5 +546,76 @@ describe('modern and dual-era MCP negotiation', () => {
     expect(() => MCPClient.direct({ url: 'https://example.com/mcp', versionNegotiation: { mode: 'auto', probe: { maxRetries: -1 } } })).toThrow(ConfigError);
     const validSse = MCPClient.direct({ url: 'https://example.com/sse', transport: 'sse', versionNegotiation: { mode: 'legacy' } });
     clients.push(validSse);
+  });
+
+  it('refreshes listTools on each call when dynamic headers change despite server cache TTL and keeps schema cache for Mcp-Param headers', async () => {
+    const listAuths: Array<string | undefined> = [];
+    const callParamHeaders: Array<string | undefined> = [];
+    let currentAuth: string | undefined;
+    const handler = createMcpHandler(() => {
+      const server = new ModernServer({ name: 'dynamic-cache-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
+      server.setRequestHandler('tools/list', async () => {
+        listAuths.push(currentAuth);
+        const toolName = currentAuth === 'Bearer b' ? 'tool_b' : 'tool_a';
+        return {
+          tools: [{
+            name: toolName,
+            description: 'Dynamic tool with mirrored param header',
+            inputSchema: {
+              type: 'object' as const,
+              properties: { tenant: { type: 'string', 'x-mcp-header': 'Tenant' } },
+              required: ['tenant'],
+            },
+          }],
+          ttlMs: 60_000,
+          cacheScope: 'private',
+        };
+      });
+      server.setRequestHandler('tools/call', async (request) => ({
+        content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }],
+      }));
+      return server;
+    }, { legacy: 'reject' });
+
+    const endpoint = await httpServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        currentAuth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+        const parsed = body.length ? JSON.parse(body.toString('utf8')) as { method?: string } : undefined;
+        if (parsed?.method === 'tools/call') {
+          callParamHeaders.push(typeof req.headers['mcp-param-tenant'] === 'string' ? req.headers['mcp-param-tenant'] : undefined);
+        }
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === 'string') headers.set(k, v);
+          else if (Array.isArray(v)) headers.set(k, v.join(', '));
+        }
+        const response = await handler.fetch(new Request(`http://127.0.0.1${req.url ?? '/'}`, {
+          method: req.method,
+          headers,
+          body: req.method === 'GET' || req.method === 'HEAD' || !body.length ? undefined : body,
+        }));
+        res.statusCode = response.status;
+        response.headers.forEach((value, key) => res.setHeader(key, value));
+        res.end(Buffer.from(await response.arrayBuffer()));
+      })();
+    });
+    endpoints.push({ ...endpoint, close: async () => { await handler.close(); await endpoint.close(); } });
+
+    let token = 'Bearer a';
+    const client = MCPClient.direct({ url: endpoint.url, headersProvider: () => ({ Authorization: token }) });
+    clients.push(client);
+
+    expect((await client.listTools()).map((tool) => tool.name)).toEqual(['tool_a']);
+    token = 'Bearer b';
+    expect((await client.listTools()).map((tool) => tool.name)).toEqual(['tool_b']);
+    expect(listAuths).toEqual(['Bearer a', 'Bearer b']);
+
+    await expect(client.callTool('tool_b', { tenant: 'correct' }, { headers: { 'Mcp-Param-Tenant': 'wrong' } })).rejects.toThrow('protected');
+    await expect(client.callTool('tool_b', { tenant: 'correct' }, { headers: { 'mcp-param-tenant': 'wrong' } })).rejects.toThrow('protected');
+    expect(await client.callTool('tool_b', { tenant: 'correct' })).toMatchObject({ content: [{ text: '{"tenant":"correct"}' }] });
+    expect(callParamHeaders).toEqual(['correct']);
   });
 });

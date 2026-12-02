@@ -148,7 +148,7 @@ export class MCPClient {
       const deadline = AbortSignal.timeout(this.timeouts.metadataMs);
       const requestSignal = currentContext(false)?.signal;
       const signal = AbortSignal.any([deadline, ...(options.signal ? [options.signal] : []), ...(requestSignal ? [requestSignal] : [])]);
-      const result = await session.client.listTools(undefined, { signal, timeout: this.timeouts.metadataMs });
+      const result = await session.client.listTools(undefined, { signal, timeout: this.timeouts.metadataMs, cacheMode: 'refresh' });
       return result.tools.map((definition) => new Tool({ name: definition.name, description: definition.description ?? '', parameters: definition.inputSchema,
         invoke: (arguments_) => this.callTool(definition.name, arguments_),
       }));

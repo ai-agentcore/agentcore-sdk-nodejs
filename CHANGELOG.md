@@ -1,5 +1,17 @@
 # Release notes
 
+## SDK 0.2.0 — 2026-12-03
+
+- MCP 支持现代协议，Streamable HTTP 与 stdio 默认自动协商，并兼容 legacy 服务端；SSE 保留 legacy 握手。可通过 `versionNegotiation` 显式选择 legacy 或锁定协议版本。
+- MCP 底层依赖升级到 `@modelcontextprotocol/client` 2.x。升级注意：若应用捕获旧版 `McpError`，需改用 `alibabacloud-agentcore-sdk/mcp` 导出的 `ProtocolError`、`SdkError` 或 `SdkHttpError`，分别处理协议、SDK 和 HTTP 错误。
+- 工具列表每次主动刷新，避免身份或 Header 变化后复用旧列表；保护 `Mcp-Param-*` 等传输协议 Header，防止自定义 Header 覆盖。
+- 新增原生知识库检索入口 `core.knowledgeBase(knowledgeBaseId)`。
+- 完善本地调试和 MCP 协议选择文档。
+
+## Collaboration 0.1.5 — 2026-12-03
+
+- 基础 SDK 兼容范围扩展为 `^0.1.6 || ^0.2.0`，支持与 SDK 0.2.0 一起安装，保留对 0.1.x 的支持。
+
 ## SDK 0.1.12 — 2026-11-19
 
 - 高代码本地调试支持省略 `matrixUrl` 的调试 Token。模型和 MCP 可继续使用平台网关，已有携带 Matrix 地址的纳管 Token 仍可使用。

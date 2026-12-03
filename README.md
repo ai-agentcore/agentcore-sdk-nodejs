@@ -87,9 +87,10 @@ const mcp = await core.mcp('test-mcp', {
 Header 作用于该客户端的握手、工具发现和工具调用，不是请求级身份上下文。
 SDK 会复制配置，不同 Header 配置使用不同客户端和 Session；不传时保持原有行为。
 合并顺序为平台 Header → 凭证 Header → 自定义 Header；名称大小写不敏感，冲突直接报错，不做覆盖。
-`Authorization`、平台已配置的 Header，以及 `Host`、`Mcp-Session-Id`、`Mcp-Protocol-Version` 等协议维护字段不可覆盖。
+`Authorization`、平台已配置的 Header，以及 `Host`、`Mcp-Session-Id`、`Mcp-Protocol-Version`、`Mcp-Method`、`Mcp-Name` 等协议维护字段不可覆盖。
 HTTP Header provider 在每次发送请求时求值，Session 复用不影响 Header 更新。
 托管 MCP 使用 Streamable HTTP；直连 MCP 保留 `headersProvider`，stdio 不承载 HTTP Header。
+Streamable HTTP 与 stdio 默认使用 `versionNegotiation: { mode: 'auto' }`，自动协商 MCP `2026-07-28`（modern）协议并在遇到旧版服务端时回退 legacy `initialize` 握手；SSE 固定使用 legacy。如需跳过探测（例如非标 legacy 服务端或高频短生命周期 stdio）或锁定现代协议版本，可显式传入 `versionNegotiation: { mode: 'legacy' }` 或 `{ mode: { pin: '2026-07-28' } }`。
 不要修改共享客户端来切换用户身份。Header 的内容由业务明确选择，不自动透传入站请求头。
 固定 Header 不等于可信身份。完整示例见 [MCP 凭证与 Header](examples/mcp-credentials.ts)。
 

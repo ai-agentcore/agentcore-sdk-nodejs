@@ -416,7 +416,8 @@ describe('modern and dual-era MCP negotiation', () => {
       warn: (event: string, fields?: LogFields) => { events.push({ level: 'warn', event, fields }); },
     };
     const client = MCPClient.platform(parseAgentConfigMapping(mapping),
-      { name: 'travel', mcpServerId: 'mcp-modern', protocol: 'StreamableHTTP', type: 'DIRECT_PROXY', status: 'READY' },
+      { name: 'travel', mcpServerId: 'mcp-modern', protocol: 'StreamableHTTP', type: 'DIRECT_PROXY', status: 'READY',
+        backendMcpProtocol: 'modern', originProtocolVersion: '2025-03-26' },
       { logger });
     clients.push(client);
 

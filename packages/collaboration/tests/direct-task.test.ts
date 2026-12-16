@@ -7,15 +7,18 @@ import { httpServer, snapshot } from './helpers';
 
 const clean: Array<() => unknown> = [];
 afterEach(async () => { for (const fn of clean.splice(0)) await fn(); });
-const headers = (roomId = '!task:server', teamId = 'team') => ({
+const headers = (roomId = '!task:server', teamId: string | null = 'team', taskScope?: string) => ({
   'X-AgentCore-Collaboration-Context': Buffer.from(JSON.stringify({
-    version: 1, roomId, teamId, roomKind: 'task', eventId: '$assignment',
+    version: 1, roomId, teamId, taskScope, roomKind: 'task', eventId: '$assignment',
   })).toString('base64url'),
 });
 
-async function fixture() {
+const workspaceHeaders = headers('!task:server', null, 'workspace');
+const withoutTeam = () => ({ ...snapshot(), teams: {}, defaultTeamName: undefined });
+
+async function fixture(workspace = false, identity: typeof snapshot = workspace ? withoutTeam : snapshot) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'team-direct-')));
-  const task: Record<string, unknown> = { taskId: 't', teamId: 'tm-123', roomId: '!task:server',
+  const task: Record<string, unknown> = { taskId: 't', teamId: workspace ? null : 'tm-123', roomId: '!task:server',
     assignedTo: { userId: '@worker:server' }, executionMode: 'direct', status: 'pending' };
   const writes: { path: string; body: string; key?: string }[] = [];
   const server = await httpServer(async (req, res) => {
@@ -28,14 +31,14 @@ async function fixture() {
   });
   const client = new TaskServiceClient({ endpointProvider: () => server.url, tokenProvider: () => 'test-token' });
   clean.push(() => client.close(), server.close, () => rm(root, { recursive: true, force: true }));
-  const worker = new WorkerCollaboration(snapshot, client, root);
-  const call = (name: string, input = {}, context = headers()) => worker.requestContext(context,
+  const worker = new WorkerCollaboration(identity, client, root);
+  const call = (name: string, input = {}, context = workspace ? workspaceHeaders : headers()) => worker.requestContext(context,
     () => worker.tools().find(t => t.name === 'agentteams_' + name)!.invoke({ task_id: 't', ...input }));
   return { task, writes, root, call };
 }
 
-it('uses Task routes, trusted event IDs, idempotency and Task-owned multipart uploads', async () => {
-  const { task, writes, root, call } = await fixture();
+it.each([false, true])('uses Task routes, trusted event IDs, idempotency and Task-owned uploads (workspace=%s)', async workspace => {
+  const { task, writes, root, call } = await fixture(workspace);
   const ok = { ok: true };
   expect(await call('start_task', { event_id: 'untrusted' })).toMatchObject(ok);
   expect(await call('start_task')).toMatchObject(ok);
@@ -81,5 +84,60 @@ it('rejects unrelated assignments, wrong rooms, invalid states and stale notific
     task.status = status;
     expect(await call('fail_task', { reason: 'stop' })).toMatchObject({ ok: false });
   }
+  expect(writes).toEqual([]);
+});
+
+it('binds Workspace reads to the current direct assignment and allows terminal state checks', async () => {
+  const { call, writes, task } = await fixture(true);
+  delete task.teamId;
+  task.taskScope = 'workspace';
+  task.status = 'completed';
+  expect(await call('get_task')).toEqual({ ok: true, data: task });
+  expect(await call('start_task')).toMatchObject({ ok: false });
+  for (const name of ['list_results', 'list_task_events', 'list_task_files', 'read_task_file']) {
+    expect(await call(name, { file_ref: 'ref' })).toMatchObject({ ok: true });
+  }
+  expect(writes.map(w => w.path.split('?')[0])).toEqual(['results', 'events', 'files', 'files/content'].map(path => 'GET /v1/tasks/t/' + path));
+});
+
+it('does not let the only/default Team escape into a concurrent Workspace request', async () => {
+  const { call, writes } = await fixture(true, snapshot);
+  const [workspace, team, blocked] = await Promise.all([
+    call('get_team_context'), call('get_team_context', {}, headers()), call('filesync_list', { path: 'shared' }),
+  ]);
+  expect(workspace).toEqual({ ok: true, data: { member: { name: 'worker', runtimeName: 'runtime', matrixUserId: '@worker:server' }, teams: [] } });
+  expect(team).toMatchObject({ ok: true, data: { defaultTeamName: 'team' } });
+  expect(blocked).toMatchObject({ ok: false, code: 'COLLABORATION_TASK_UNAUTHORIZED' });
+  for (const name of ['list_tasks', 'get_subtask', 'list_subtasks', 'ack_subtask', 'list_subtask_files',
+    'list_results', 'list_task_events', 'filesync_push', 'send_room_file']) {
+    expect(await call(name, { subtask_id: 'sub', local_path: 'a', path: 'shared' })).toMatchObject({ ok: false, code: 'COLLABORATION_TASK_UNAUTHORIZED' });
+  }
+  expect(await call('start_task', {}, headers())).toMatchObject({ ok: false });
+  expect(writes).toEqual([]);
+  expect(await call('start_task')).toMatchObject({ ok: true });
+});
+
+it('denies missing Workspace identity even for an existing Worker', async () => {
+  for (const patch of [{ selfMatrixUserId: undefined }, { matrixTokenEnv: undefined }]) {
+    const { call, writes } = await fixture(true, () => ({ ...snapshot(), ...patch }));
+    for (const name of ['get_team_context', 'get_task', 'start_task']) expect(await call(name)).toMatchObject({ ok: false });
+    expect(writes).toEqual([]);
+  }
+});
+
+it('rejects cross-scope, cross-room and reassigned Workspace requests before reading files or writing', async () => {
+  const { call, writes, task } = await fixture(true, snapshot);
+  const valid = { ...task };
+  for (const patch of [{ teamId: 'tm-123' }, { teamId: '' }, { taskScope: 'team' }, { executionMode: 'orchestrated' },
+    { taskId: 'other' }, { assignedTo: { userId: '@worker:other' } }, { roomId: '!other' }]) {
+    Object.assign(task, valid, { taskScope: 'workspace' }, patch);
+    for (const name of ['get_task', 'list_task_files', 'list_results', 'start_task']) {
+      expect(await call(name)).toMatchObject({ ok: false, code: 'COLLABORATION_TASK_UNAUTHORIZED' });
+    }
+  }
+  Object.assign(task, valid, { roomId: null });
+  expect(await call('get_task')).toMatchObject({ ok: false, retryable: true });
+  Object.assign(task, valid, { archiveStatus: 'archived' });
+  expect(await call('start_task')).toMatchObject({ ok: false });
   expect(writes).toEqual([]);
 });

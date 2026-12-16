@@ -17,6 +17,7 @@ import { MatrixFileClient } from './matrix-files';
 export type TeamsSnapshotProvider = () => TeamsSnapshot | undefined | Promise<TeamsSnapshot | undefined>;
 type Input = ToolArguments;
 type Field = Record<string, unknown>;
+type ToolMode = 'identity' | 'read' | 'task-read' | 'task-write' | 'subtask-write' | 'team' | 'room';
 type Operation = (snapshot: TeamsSnapshot, input: Input, context: CollaborationTurnContext | undefined, teamId?: string) => Promise<unknown> | unknown;
 const text = { type: 'string', minLength: 1 }, object = { type: 'object', additionalProperties: true };
 const limit = { type: 'integer', minimum: 1, maximum: 100 }, boolean = { type: 'boolean' };
@@ -43,23 +44,40 @@ export class WorkerCollaboration {
 
   private createTools(): Tool[] {
     const tools: Tool[] = [];
-    const add = (name: string, description: string, properties: Record<string, Field>, required: string[], mode: 'read' | 'task-write' | 'subtask-write' | 'team' | 'room', operation: Operation) => {
+    const add = (name: string, description: string, properties: Record<string, Field>, required: string[], mode: ToolMode, operation: Operation) => {
       tools.push(new Tool({ name: 'agentteams_' + name, description, parameters: { type: 'object', properties, required, additionalProperties: false }, invoke: async input => {
         try {
           validate(input, properties, required);
           const snapshot = await (this.teams instanceof TeamsProvider ? this.teams.snapshot() : this.teams());
           if (!snapshot) throw new CollaborationDisabledError('Collaboration is not enabled for this Agent.');
           const context = currentCollaborationContext(false);
+          // Tools can be created once and shared across concurrent requests. Authorize at invocation.
+          const workspace = context?.taskScope === 'workspace';
+          if (workspace) {
+            if (context.roomKind !== 'task' || context.teamId != null || !snapshot.selfMatrixUserId?.trim() || !snapshot.matrixTokenEnv?.trim()) {
+              throw new CollaborationTaskUnauthorizedError('Workspace Tasks require a Task Room and a configured Matrix identity.');
+            }
+            if (mode === 'identity') {
+              const member = { name: snapshot.selfName, runtimeName: snapshot.runtimeName, matrixUserId: snapshot.selfMatrixUserId };
+              return { ok: true, data: { member, teams: [] } };
+            }
+            if ((mode !== 'task-read' && mode !== 'task-write') || input.subtask_id != null) {
+              throw new CollaborationTaskUnauthorizedError('Only the assigned Workspace Task is available in this room.');
+            }
+          }
           let teamId: string | undefined;
           if (mode === 'room') {
             if (!context) throw new CollaborationContextRequiredError('A current Matrix room context is required.');
             if (!this.matrix) throw new CollaborationConfigError('Matrix file client is not configured.');
-          } else if (mode === 'task-write' || mode === 'subtask-write') {
+          } else if (mode === 'task-write' || mode === 'subtask-write' || (workspace && mode === 'task-read')) {
             if (!context) throw new CollaborationContextRequiredError('This action is only available from a collaboration request in its Task Room.');
-            if (context.roomKind !== 'task' || !context.teamId) throw new CollaborationTaskUnauthorizedError('This operation must run in the owning Task Room.');
-            workerTeam(snapshot, context.teamId);
+            if (context.roomKind !== 'task') throw new CollaborationTaskUnauthorizedError('This operation must run in the owning Task Room.');
+            if (!workspace) {
+              if (!context.teamId) throw new CollaborationTaskUnauthorizedError('This operation requires a Team Task Room.');
+              workerTeam(snapshot, context.teamId);
+            }
             let taskId: string;
-            if (mode === 'task-write') {
+            if (mode !== 'subtask-write') {
               taskId = str(input, 'task_id');
             } else {
               const subtask = record(await this.client.getSubtask(snapshot, str(input, 'subtask_id')));
@@ -67,8 +85,12 @@ export class WorkerCollaboration {
               taskId = subtask.taskId;
             }
             const task = record(await this.client.getTask(snapshot, taskId));
-            if (mode === 'task-write') requireDirectAssignment(task, taskId, snapshot, name);
+            if (mode !== 'subtask-write') {
+              requireDirectAssignment(task, taskId, snapshot, workspace, mode === 'task-write' ? name : undefined);
+            }
+            if (workspace && task.roomId == null) throw new CollaborationTaskUnavailableError('Task Room binding is not ready.');
             if (task.roomId !== context.roomId) throw new CollaborationTaskUnauthorizedError('This operation must run in the owning Task Room.');
+            if (name === 'get_task') return { ok: true, data: task };
           } else if (mode === 'team') {
             if (!context) throw new CollaborationContextRequiredError('The SDK could not select a current Team for this operation.');
             teamId = context.teamId;
@@ -88,15 +110,15 @@ export class WorkerCollaboration {
         }
       } }));
     };
-    add('get_team_context', 'Read the configured Worker identity, Team memberships, roles and members. Not live Matrix membership.', {}, [], 'read', snapshot => ({
+    add('get_team_context', 'Read the configured Worker identity, Team memberships, roles and members. Workspace Tasks expose only your identity.', {}, [], 'identity', snapshot => ({
       member: { name: snapshot.selfName, runtimeName: snapshot.runtimeName, matrixUserId: snapshot.selfMatrixUserId, personalRoomId: snapshot.selfPersonalRoomId },
       defaultTeamName: snapshot.defaultTeamName,
       teams: Object.values(snapshot.teams).map(team => ({ name: team.name, teamRoomId: team.roomId, role: team.role, members: team.members })),
     }));
     add('list_tasks', 'Read authoritative Tasks visible to this Worker.', { status: text, team_id: text, assigned_to: text, search: text, cursor: text, limit }, [], 'read', (s, a) =>
       this.client.listTasks(s, { status: opt(a, 'status'), teamId: opt(a, 'team_id'), assignedTo: opt(a, 'assigned_to'), search: opt(a, 'search'), cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
-    add('get_task', 'Read authoritative Task details by exact ID.', { task_id: text }, ['task_id'], 'read', (s, a) => this.client.getTask(s, str(a, 'task_id')));
-    add('start_task', 'Start your pending direct Team Task before doing work.', { task_id: text }, ['task_id'], 'task-write',
+    add('get_task', 'Read authoritative Task details by exact ID.', { task_id: text }, ['task_id'], 'task-read', (s, a) => this.client.getTask(s, str(a, 'task_id')));
+    add('start_task', 'Start your pending direct Task before doing work.', { task_id: text }, ['task_id'], 'task-write',
       (s, a, c) => this.client.startTask(s, str(a, 'task_id'), c!.eventId));
     add('report_task_progress', 'Record meaningful progress on your running direct Task.', { task_id: text, content: object }, ['task_id', 'content'], 'task-write',
       (s, a, c) => this.client.reportTaskProgress(s, str(a, 'task_id'), a.content as Input, c!.eventId));
@@ -114,9 +136,9 @@ export class WorkerCollaboration {
     add('block_subtask', 'Block a Subtask with a concrete reason and optional evidence.', { subtask_id: text, reason: text, evidence: object }, ['subtask_id', 'reason'], 'subtask-write', (s, a, c) => this.client.blockSubtask(s, str(a, 'subtask_id'), str(a, 'reason'), c!.eventId, a.evidence as Input | undefined));
     for (const owner of ['task', 'subtask'] as const) {
       const id = `${owner}_id`;
-      add(`list_${owner}_files`, 'List files owned by this ' + owner + '; follow nextCursor.', { [id]: text, prefix: text, cursor: text, limit }, [id], 'read', (s, a) => this.client[owner === 'task' ? 'listTaskFiles' : 'listSubtaskFiles'](s, str(a, id), { prefix: opt(a, 'prefix'), cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
-      add(`read_${owner}_file`, 'Read an exact fileRef returned by a file listing. Use download for large or binary files.', { [id]: text, file_ref: text }, [id, 'file_ref'], 'read', async (s, a) => encoded(await this.client[owner === 'task' ? 'readTaskFile' : 'readSubtaskFile'](s, str(a, id), str(a, 'file_ref'))));
-      add(`download_${owner}_file`, 'Download an exact fileRef into the local workspace without exposing its signed URL.', { [id]: text, file_ref: text, output_path: text, overwrite: boolean }, [id, 'file_ref', 'output_path'], 'read', (s, a) => this.workspace.write(str(a, 'output_path'), a.overwrite === true, path => this.client[owner === 'task' ? 'downloadTaskFileToPath' : 'downloadSubtaskFileToPath'](s, str(a, id), str(a, 'file_ref'), path)));
+      add(`list_${owner}_files`, 'List files owned by this ' + owner + '; follow nextCursor.', { [id]: text, prefix: text, cursor: text, limit }, [id], owner === 'task' ? 'task-read' : 'read', (s, a) => this.client[owner === 'task' ? 'listTaskFiles' : 'listSubtaskFiles'](s, str(a, id), { prefix: opt(a, 'prefix'), cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
+      add(`read_${owner}_file`, 'Read an exact fileRef returned by a file listing. Use download for large or binary files.', { [id]: text, file_ref: text }, [id, 'file_ref'], owner === 'task' ? 'task-read' : 'read', async (s, a) => encoded(await this.client[owner === 'task' ? 'readTaskFile' : 'readSubtaskFile'](s, str(a, id), str(a, 'file_ref'))));
+      add(`download_${owner}_file`, 'Download an exact fileRef into the local workspace without exposing its signed URL.', { [id]: text, file_ref: text, output_path: text, overwrite: boolean }, [id, 'file_ref', 'output_path'], owner === 'task' ? 'task-read' : 'read', (s, a) => this.workspace.write(str(a, 'output_path'), a.overwrite === true, path => this.client[owner === 'task' ? 'downloadTaskFileToPath' : 'downloadSubtaskFileToPath'](s, str(a, id), str(a, 'file_ref'), path)));
     }
     add('write_task_file', 'Upload text or base64 data to your running direct Task.', { task_id: text, path: text, content: { type: 'string' }, encoding: { type: 'string', enum: ['utf-8', 'base64'] }, content_type: text }, ['task_id', 'path', 'content'], 'task-write',
       (s, a) => this.client.writeTaskFile(s, str(a, 'task_id'), str(a, 'path'), bytes(a), opt(a, 'content_type')));
@@ -130,8 +152,8 @@ export class WorkerCollaboration {
       return this.client.writeSubtaskFileFromPath(s, str(a, 'subtask_id'), str(a, 'path'), source, opt(a, 'content_type') || lookup(source) || 'application/octet-stream');
     });
     add('submit_subtask_result', 'Submit a short Result and exact returned fileRefs. Await review after success.', { subtask_id: text, summary: text, file_refs: { type: 'array', items: text } }, ['subtask_id', 'summary'], 'subtask-write', (s, a, c) => this.client.submitSubtaskResult(s, str(a, 'subtask_id'), str(a, 'summary'), (a.file_refs as string[] | undefined) ?? [], c!.eventId));
-    add('list_results', 'Read Task Results, optionally narrowed to a Subtask.', { task_id: text, subtask_id: text }, ['task_id'], 'read', (s, a) => this.client.listResults(s, str(a, 'task_id'), opt(a, 'subtask_id')));
-    add('list_task_events', 'Read authoritative Task Events; follow nextCursor.', { task_id: text, subtask_id: text, event_type: text, cursor: text, limit }, ['task_id'], 'read', (s, a) => this.client.listEvents(s, str(a, 'task_id'), { subtaskId: opt(a, 'subtask_id'), eventType: opt(a, 'event_type'), cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
+    add('list_results', 'Read Task Results, optionally narrowed to a Subtask.', { task_id: text, subtask_id: text }, ['task_id'], 'task-read', (s, a) => this.client.listResults(s, str(a, 'task_id'), opt(a, 'subtask_id')));
+    add('list_task_events', 'Read authoritative Task Events; follow nextCursor.', { task_id: text, subtask_id: text, event_type: text, cursor: text, limit }, ['task_id'], 'task-read', (s, a) => this.client.listEvents(s, str(a, 'task_id'), { subtaskId: opt(a, 'subtask_id'), eventType: opt(a, 'event_type'), cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
     add('filesync_list', 'List non-Task Team files under shared/**; follow nextCursor.', { path: text, cursor: text, limit }, ['path'], 'team', (s, a, _c, team) => this.client.listTeamFiles(s, team!, teamPath(str(a, 'path')), { cursor: opt(a, 'cursor'), limit: a.limit as number | undefined }));
     add('filesync_stat', 'Inspect a non-Task Team file or directory.', { path: text }, ['path'], 'team', async (s, a, _c, team) => {
       const path = teamPath(str(a, 'path')), selected = await this.selectTeamFiles(s, team!, path);
@@ -183,15 +205,18 @@ export class WorkerCollaboration {
   }
 }
 
-function requireDirectAssignment(task: Input, taskId: string, snapshot: TeamsSnapshot, name: string): void {
+function requireDirectAssignment(task: Input, taskId: string, snapshot: TeamsSnapshot, workspace: boolean, write?: string): void {
   // The header carries the Team name, whereas Task.teamId may be the control plane's tm-* ID.
   // The authorized Task room and the full Matrix identity bind the assignment.
   const assignee = task.assignedTo as Input | undefined;
-  if (!snapshot.selfMatrixUserId || task.taskId !== taskId || task.executionMode !== 'direct'
-      || typeof task.teamId !== 'string' || !task.teamId.trim() || assignee?.userId !== snapshot.selfMatrixUserId) {
-    throw new CollaborationTaskUnauthorizedError('Only your assigned direct Team Task can be updated.');
+  const matchesScope = workspace ? task.teamId == null : typeof task.teamId === 'string' && !!task.teamId.trim();
+  if (!matchesScope || (task.taskScope !== undefined && task.taskScope !== (workspace ? 'workspace' : 'team'))
+      || !snapshot.selfMatrixUserId || task.taskId !== taskId || task.executionMode !== 'direct'
+      || assignee?.userId !== snapshot.selfMatrixUserId) {
+    throw new CollaborationTaskUnauthorizedError('This direct Task must match your assignment and room scope.');
   }
-  const expected = name === 'start_task' ? 'pending' : 'running';
+  if (!write) return;
+  const expected = write === 'start_task' ? 'pending' : 'running';
   if (task.status !== expected || (task.archiveStatus != null && task.archiveStatus !== 'none')) {
     throw new CollaborationTaskConflictError('Reload the Task. This operation requires an unarchived ' + expected + ' Task.');
   }

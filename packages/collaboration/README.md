@@ -14,7 +14,7 @@
 npm install alibabacloud-agentcore-sdk alibabacloud-agentcore-collaboration
 ```
 
-协作包 0.1.5 支持基础 SDK `^0.1.6 || ^0.2.0`；需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
+Team 场景兼容基础 SDK `^0.1.6 || ^0.2.0`。Workspace Direct 需同时使用支持 `taskScope` 的基础 SDK 和协作包。需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
 
 本页使用 LangChain，建议 Node.js 22.22+。请额外安装：
 
@@ -27,7 +27,7 @@ npm install langchain@^1 @langchain/core@^1 @langchain/langgraph@^1 \
 
 ## 使用
 
-先在 AgentCore 中为 Agent 配置团队和 Worker 角色，再将协作指令、工具及 Skill 加入 Agent：
+在 AgentCore 中配置协作身份。团队场景还需配置 Worker 角色。按以下方式将协作指令、工具及 Skill 加入 Agent。
 
 ```typescript
 import { AgentCore } from 'alibabacloud-agentcore-sdk';
@@ -49,11 +49,25 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 
 建议通过 `AgentCoreServer` 接收协作任务；自建服务器需要使用 `worker.requestContext(headers, callback)` 包围完整的 Agent 执行，并确保请求来自受信任的调用方。
 
-## Team Direct
+## Team 和 Workspace Direct
 
-已加入团队的 Worker 可以执行分配给自身的 `executionMode=direct` 任务。沿用上面的 Prompt、Tools 和 Skills 接入方式。自建 Server 需要在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。
+两种 `executionMode=direct` 任务使用同一套 Prompt、Tools 和 Skills。自建 Server 需在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。v1 协作头的 `roomKind=task` 支持以下组合。
 
-收到任务后加载 `task-execution`，查询并核实执行人，在开始工作前调用 `agentteams_start_task`。按需调用 `agentteams_report_task_progress`、`agentteams_write_task_file`、`agentteams_write_task_file_from_path`。执行结束时调用 `agentteams_submit_task_result`，缺少必要信息时调用 `agentteams_block_task`，不可恢复的执行错误使用 `agentteams_fail_task`。评审退回、恢复或重试时重新查询任务，在 running 状态下继续。SDK 不启动后台心跳。模型和框架需要支持多轮工具调用。
+| 任务范围 | taskScope | teamId | 运行身份 |
+| --- | --- | --- | --- |
+| Team | 省略或 `team` | 必须提供团队名 | 该团队中的 Worker |
+| Workspace | `workspace` | 省略或 null | 有 Matrix 身份且被指定执行的 Agent |
+
+缺少范围和团队、范围冲突等请求会被拒绝。旧基础 SDK 可继续执行 Team 任务，无法解析无团队任务。无需改变已有的 Worker 初始化及调用方式。
+
+Workspace 仍需挂载 `teams.yaml`，提供 `spec.self.matrixUserId` 和 `spec.matrix.tokenEnv`，允许 `spec.teams: []`。即使 Agent 已加入团队，`agentteams_get_team_context` 也只返回自身和空团队列表。任务读写会核对 Task Service 中的房间、任务范围和执行人。禁止查询其他任务、访问子任务、同步团队文件或使用房间文件工具。交付物使用任务文件工具。实际投递需要平台授权和 Matrix 转发支持。
+
+将平台转发的当前消息交给模型，保留通知类型、任务 ID 和评审意见。应用复用同一组 Worker 工具和 Skill，无需按通知类型分发。模型按 `task-execution` 读取完整要求。
+
+- Direct 任务通过 `agentteams_get_task` 读取 `taskContent` 和 `description`。
+- 子任务先通过 `agentteams_get_subtask` 读取 `description`、`specPath` 和 `metadata`，再用返回的 `taskId` 查询父任务作为上下文。
+
+新分配的 Direct 任务需核实执行人，在开始工作前调用 `agentteams_start_task`。按需调用 `agentteams_report_task_progress`、`agentteams_write_task_file`、`agentteams_write_task_file_from_path`。执行结束时调用 `agentteams_submit_task_result`，缺少必要信息时调用 `agentteams_block_task`，不可恢复的执行错误使用 `agentteams_fail_task`。评审退回、恢复或重试时重新查询任务，在 running 状态下继续。SDK 不启动后台心跳。模型和框架需要支持多轮工具调用。
 
 ## 使用自己的 Server
 

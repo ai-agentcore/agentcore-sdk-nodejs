@@ -62,6 +62,22 @@ it('exposes exactly the Worker tool surface and bundled skills, without Manager 
   expect(roster).toContain('@worker:server'); expect(roster).not.toMatch(/MATRIX_TOKEN|hidden-token|tokenEnv/);
 });
 
+it('guides Workers to reload full requirements and revision feedback for each assignment type', async () => {
+  const { worker } = await setup();
+  const prompt = worker.composePrompt('Application instructions.');
+  const skill = (await worker.skills()).find(s => s.name === 'task-execution')!;
+  for (const tool of ['agentteams_get_task', 'agentteams_get_subtask']) {
+    expect(prompt).toContain(tool);
+    expect(skill.instruction).toContain(tool);
+  }
+  for (const field of ['taskContent', 'description', 'specPath', 'metadata', 'fileRefs']) {
+    expect(skill.instruction).toContain(field);
+  }
+  for (const event of ['task_revision_required', 'review_rejected', 'subtask_revision_requested']) {
+    expect(skill.instruction).toContain(event);
+  }
+});
+
 it('requires trusted Task Room context on all state and file writes, but allows read-only use outside a turn', async () => {
   const { call, worker, requests, setRoom } = await setup();
   expect(await call('get_task', { task_id: 'task' })).toMatchObject({ ok: true }); requests.length = 0;

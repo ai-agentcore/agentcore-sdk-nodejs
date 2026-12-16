@@ -29,12 +29,16 @@ test('independent addon tarballs share Core contracts across ESM/CJS and upgrade
       const header = Buffer.from(JSON.stringify({ version: 1, teamId: 'team', roomKind: 'task', roomId: '!room', eventId: '$event' })).toString('base64url');
       const app = new api.AgentCoreServer({ invoke: () => {
         assert.equal(addon.currentCollaborationContext(), contract.currentCollaborationContext());
-        return addon.currentCollaborationContext().eventId;
+        const context = addon.currentCollaborationContext();
+        return context.taskScope + ':' + context.eventId;
       } });
       const endpoint = await app.start({ port: 0, hostname: '127.0.0.1' });
       try {
         const result = await fetch(endpoint + '/openai/v1/chat/completions', { method: 'POST', headers: { 'x-agentcore-collaboration-context': header }, body: '{"messages":[]}' });
-        assert.equal((await result.json()).choices[0].message.content, '$event');
+        assert.equal((await result.json()).choices[0].message.content, 'team:$event');
+        const workspace = Buffer.from(JSON.stringify({ version: 1, taskScope: 'workspace', roomKind: 'task', roomId: '!ws', eventId: '$ws' })).toString('base64url');
+        const next = await fetch(endpoint + '/openai/v1/chat/completions', { method: 'POST', headers: { 'x-agentcore-collaboration-context': workspace }, body: '{"messages":[]}' });
+        assert.equal((await next.json()).choices[0].message.content, 'workspace:$ws');
       } finally { await app.close(); }
       assert.equal(addon.currentCollaborationContext(false), undefined);
       const worker = new addon.WorkerCollaboration(() => undefined, {}, process.cwd());

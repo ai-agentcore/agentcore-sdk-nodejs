@@ -2,9 +2,23 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect } from 'node:util';
 import { CollaborationContextError, CollaborationContextRequiredError } from './errors';
 
+export type TaskScope = 'team' | 'workspace';
+
 export class CollaborationTurnContext {
   constructor(readonly sessionId: string | undefined, readonly teamId: string | undefined,
-    readonly roomId: string, readonly eventId: string, readonly roomKind: 'dm' | 'group' | 'task') { Object.freeze(this); }
+    readonly roomId: string, readonly eventId: string, readonly roomKind: 'dm' | 'group' | 'task',
+    readonly taskScope?: TaskScope) {
+    // A v1 Task Room without a scope is a legacy Team room. Missing Team data never grants Workspace access.
+    if (roomKind === 'task') {
+      this.taskScope = taskScope === undefined ? 'team' : taskScope;
+      if ((this.taskScope === 'team' && !teamId?.trim()) || (this.taskScope === 'workspace' && teamId != null)) {
+        throw new CollaborationContextError('collaboration context taskScope and teamId are inconsistent');
+      }
+    } else if (taskScope !== undefined) {
+      throw new CollaborationContextError('collaboration context taskScope requires a Task Room');
+    }
+    Object.freeze(this);
+  }
   [inspect.custom](): string { return 'CollaborationTurnContext(<redacted>)'; }
   toJSON(): string { return this[inspect.custom](); }
 }
@@ -38,6 +52,8 @@ export function parseCollaborationContext(headers: Readonly<Record<string, strin
   };
   const kind = field('roomKind');
   if (kind !== 'dm' && kind !== 'group' && kind !== 'task') throw new CollaborationContextError('collaboration context roomKind is invalid');
+  const scope = data.taskScope;
+  if (scope !== undefined && scope !== 'team' && scope !== 'workspace') throw new CollaborationContextError('collaboration context taskScope is invalid');
   return new CollaborationTurnContext(normalized['x-agentcore-session-id']?.trim() || undefined,
-    field('teamId', kind === 'task'), field('roomId')!, field('eventId')!, kind);
+    field('teamId', false), field('roomId')!, field('eventId')!, kind, scope);
 }

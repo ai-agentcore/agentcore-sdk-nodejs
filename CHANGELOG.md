@@ -1,5 +1,10 @@
 # Release notes
 
+## 未发布
+
+- 基础 SDK 在 v1 协作上下文中支持显式 `taskScope`，兼容原有带 `teamId` 的任务请求。
+- 协作包为 Team 和 Workspace Direct 复用任务工具及 `task-execution`。Workspace 仅开放当前房间中分配给自己的任务，需配合新版基础 SDK 和平台授权。
+
 ## SDK 0.2.0 — 2026-12-03
 
 - MCP 支持现代协议，Streamable HTTP 与 stdio 默认自动协商，并兼容 legacy 服务端；SSE 保留 legacy 握手。可通过 `versionNegotiation` 显式选择 legacy 或锁定协议版本。

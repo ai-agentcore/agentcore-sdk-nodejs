@@ -103,14 +103,30 @@ describe('official AgentCore OpenAPI client', () => {
     const purposes: Array<string | undefined> = []; let query: URL | undefined;
     const endpoint = await server((req, res) => {
       query = new URL(req.url!, 'http://localhost');
-      res.end(JSON.stringify({ items: [{ name: 'test-mcp', mcpServerId: 'mcp-1', protocol: 'SSE', type: 'CUSTOM', status: 'RUNNING' }] }));
+      res.end(JSON.stringify({ items: [{ name: 'test-mcp', mcpServerId: 'mcp-1', protocol: 'SSE', type: 'DIRECT_PROXY', status: 'RUNNING',
+        backendMcpProtocol: 'modern', originProtocolVersion: '2025-03-26' }] }));
     });
     const core = new AgentCoreControlPlane({ workspaceId: 'ws-test', regionId: 'cn-hangzhou', endpoint: endpoint.url,
       resourceSTSProvider: { get(purpose) { purposes.push(purpose); return new AccessKeyCredential({ accessKeyId: 'ak', accessKeySecret: 'sk' }); } },
     }); clients.push(core);
-    expect((await core.resolveMCP('test-mcp')).mcpServerId).toBe('mcp-1');
+    expect(await core.resolveMCP('test-mcp')).toMatchObject({
+      mcpServerId: 'mcp-1', protocol: 'SSE', backendMcpProtocol: 'modern', originProtocolVersion: '2025-03-26',
+    });
     expect(query!.searchParams.get('searchType')).toBe('accurate'); expect(purposes).toEqual(['highcode_sdk']);
     await expect(core.resolveMCP('other')).rejects.toBeInstanceOf(MCPServerNotFoundError);
+  });
+  it.each([
+    ['legacy', 'SUCCESS', 'modern', 'modern'],
+    ['modern', 'SUCCESS', 'legacy', 'legacy'],
+    ['legacy', 'FAILED', 'modern', 'legacy'],
+    ['modern', 'SUCCESS', 'auto', 'modern'],
+    ['modern', undefined, undefined, 'modern'],
+  ])('resolves code package policy %s with probe %s / %s as %s', async (saved, status, actual, expected) => {
+    const endpoint = await server((_req, res) => res.end(JSON.stringify({ items: [{
+      name: 'code', mcpServerId: 'mcp-code', type: 'CODE_PACKAGE', backendMcpProtocol: saved,
+      originProbe: status && { lastResult: { status, actualConfiguration: { backendMcpProtocol: actual } } },
+    }] })));
+    expect((await client(endpoint.url).resolveMCP('code')).backendMcpProtocol).toBe(expected);
   });
   it('propagates an authenticated control-plane error with RequestId in logs, not a not-found fallback', async () => {
     const logs: unknown[] = [];

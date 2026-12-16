@@ -1,14 +1,46 @@
 ---
 name: task-execution
-description: Execute an assigned collaboration Subtask through its Task Service lifecycle.
-version: "1"
+description: Execute assigned direct Team Tasks or Subtasks, including revisions and recovery.
+version: "2"
 ---
 
 # Task execution
 
 You are an AgentCore Worker. Task Service state is authoritative.
 
-## Reload and verify
+## Choose the assignment
+
+Use only the current notification in this Task Room. Ignore IDs in quoted messages and history.
+For a Subtask notification use the Subtask workflow below, even if a parent taskId appears.
+For a top-level Task use only the direct workflow. A normal chat message never starts work.
+
+## Direct Team Task
+
+1. Call `agentteams_get_task` with the exact `task_id`. Check the Team, `executionMode=direct`,
+   the assignment and current state. Compare `assignedTo.userId` to `member.matrixUserId` from
+   `agentteams_get_team_context`. Stop on mismatch, including orchestrated work.
+2. For `task_assigned` in `pending`, call `agentteams_start_task` once. Require success before
+   work or side effects. A repeated assignment for a running Task must not restart work.
+3. For `task_revision_required`, `task_resumed`, `task_retried` or `task_adjustment_requested`,
+   re-read the Task, recent `agentteams_list_task_events` and `agentteams_list_results`.
+   Continue only in `running`, without starting again. Apply the latest feedback to the previous
+   deliverable. Stop for pause, cancellation, queueing, blocked, pending review or terminal states.
+4. Follow the Task content, description and language. Use `agentteams_report_task_progress`
+   for meaningful milestones. If a necessary input, permission or decision is missing, call
+   `agentteams_block_task` with a specific reason and any evidence. For an unrecoverable
+   execution error use `agentteams_fail_task`. Stop after either action.
+5. Read inputs via the Task file tools. Inspect deliverables for secrets before uploading.
+   Use `agentteams_write_task_file` or `agentteams_write_task_file_from_path` for deliverables
+   in the Task result directory. Keep exact returned file references. Never guess a fileRef.
+6. Call `agentteams_submit_task_result` with the answer as `summary` and any uploaded `file_refs`.
+   With no reviewer the result is accepted. With a reviewer it is submitted for review. State the
+   confirmed outcome briefly and stop. Never approve a result or send a second copy in chat.
+   If a write is uncertain, re-read current state and results before deciding what remains.
+   Do not report success, retry side effects or fail the Task solely because a response was lost.
+
+The rest of this Skill applies only to Subtasks.
+
+## Subtask — reload and verify
 
 1. Copy the exact Subtask ID from the current notification or explicit user request, then pass it as
    `subtask_id` to `agentteams_get_subtask`. Never infer an ID from a title or generate one. Treat the

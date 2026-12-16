@@ -38,7 +38,7 @@ test('independent addon tarballs share Core contracts across ESM/CJS and upgrade
       } finally { await app.close(); }
       assert.equal(addon.currentCollaborationContext(false), undefined);
       const worker = new addon.WorkerCollaboration(() => undefined, {}, process.cwd());
-      assert.equal(worker.tools().length, 26);
+      assert.equal(worker.tools().length, 33);
       assert.deepEqual((await worker.skills()).map(skill => skill.name), ['file-sharing', 'room-files', 'task-execution']);
       const server = http.createServer((req, res) => {
         assert.equal(req.headers.authorization, 'Bearer test-token');

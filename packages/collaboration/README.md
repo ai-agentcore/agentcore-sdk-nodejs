@@ -49,6 +49,12 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 
 建议通过 `AgentCoreServer` 接收协作任务；自建服务器需要使用 `worker.requestContext(headers, callback)` 包围完整的 Agent 执行，并确保请求来自受信任的调用方。
 
+## Team Direct
+
+已加入团队的 Worker 可以执行分配给自身的 `executionMode=direct` 任务。沿用上面的 Prompt、Tools 和 Skills 接入方式。自建 Server 需要在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。
+
+收到任务后加载 `task-execution`，查询并核实执行人，在开始工作前调用 `agentteams_start_task`。按需调用 `agentteams_report_task_progress`、`agentteams_write_task_file`、`agentteams_write_task_file_from_path`。执行结束时调用 `agentteams_submit_task_result`，缺少必要信息时调用 `agentteams_block_task`，不可恢复的执行错误使用 `agentteams_fail_task`。评审退回、恢复或重试时重新查询任务，在 running 状态下继续。SDK 不启动后台心跳。模型和框架需要支持多轮工具调用。
+
 ## 使用自己的 Server
 
 不使用 `AgentCoreServer` 时，也可以将协作工具接入已有应用。沿用上面的 `core`、`worker`、`instructions` 和 `agentTools`，构建一次 Agent：

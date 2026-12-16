@@ -1,5 +1,15 @@
 # Release notes
 
+## SDK 0.3.0 — 2026-12-16
+
+- 托管 MCP 保留服务端返回的协议类型和源站协议版本。对于代码包部署的 MCP，优先使用探测成功后确认的协议类型。
+- 控制面依赖 `@alicloud/agentcore20260804` 升级至 `3.13.0`。
+- 同时使用协作功能时，请将协作包升级至 `0.1.6`。
+
+## Collaboration 0.1.6 — 2026-12-16
+
+- 新增对基础 SDK 0.3.x 的支持，继续兼容 `^0.1.6` 和 `^0.2.0`。
+
 ## SDK 0.2.0 — 2026-12-03
 
 - MCP 支持现代协议，Streamable HTTP 与 stdio 默认自动协商，并兼容 legacy 服务端；SSE 保留 legacy 握手。可通过 `versionNegotiation` 显式选择 legacy 或锁定协议版本。

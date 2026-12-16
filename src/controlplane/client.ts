@@ -28,6 +28,8 @@ export interface MCPDescriptor {
   readonly protocol: string;
   readonly type: string;
   readonly status: string;
+  readonly backendMcpProtocol?: string;
+  readonly originProtocolVersion?: string;
 }
 export interface SkillArtifact { version: string; archive: Uint8Array; }
 export interface TemplateArtifact { version: string; archive: Uint8Array; }
@@ -137,7 +139,12 @@ export class AgentCoreControlPlane {
       items.push(...(body.items ?? [])); nextToken = body.nextToken;
     } while (nextToken);
     const item = exact(items, 'name', name, 'MCP server', MCPServerNotFoundError);
+    const probe = item.type === 'CODE_PACKAGE' ? item.originProbe?.lastResult : undefined;
+    const actual = probe?.actualConfiguration?.backendMcpProtocol;
+    const backendMcpProtocol = probe?.status === 'SUCCESS' && (actual === 'modern' || actual === 'legacy')
+      ? actual : item.backendMcpProtocol;
     const descriptor = Object.freeze({ mcpServerId: requiredString(item.mcpServerId, 'mcpServerId'),
+      backendMcpProtocol, originProtocolVersion: item.originProtocolVersion,
       name: requiredString(item.name, 'MCP name'), protocol: item.protocol ?? '', type: item.type ?? '', status: item.status ?? '',
     });
     this.logger.info('agentcore.control_plane.mcp.resolve.succeeded', { name, mcpServerId: descriptor.mcpServerId, protocol: descriptor.protocol });

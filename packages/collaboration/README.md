@@ -14,7 +14,7 @@
 npm install alibabacloud-agentcore-sdk alibabacloud-agentcore-collaboration
 ```
 
-Team 场景兼容基础 SDK `^0.1.6 || ^0.2.0`。Workspace Direct 需同时使用支持 `taskScope` 的基础 SDK 和协作包。需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
+协作包 0.1.6 支持基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`；需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
 
 本页使用 LangChain，建议 Node.js 22.22+。请额外安装：
 

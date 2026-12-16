@@ -65,6 +65,8 @@ try {
 }
 ```
 
+将托管 MCP 服务名称传给 `core.mcp()`，SDK 会自动选择协议。使用 `listTools()` 查看可用工具，使用 `callTool()` 调用工具。
+
 ### 本地调试高代码 Agent
 
 1. 安装 Node.js SDK `0.1.12` 或更高版本。
@@ -84,15 +86,12 @@ const mcp = await core.mcp('test-mcp', {
 });
 ```
 
-Header 作用于该客户端的握手、工具发现和工具调用，不是请求级身份上下文。
-SDK 会复制配置，不同 Header 配置使用不同客户端和 Session；不传时保持原有行为。
-合并顺序为平台 Header → 凭证 Header → 自定义 Header；名称大小写不敏感，冲突直接报错，不做覆盖。
-`Authorization`、平台已配置的 Header，以及 `Host`、`Mcp-Session-Id`、`Mcp-Protocol-Version`、`Mcp-Method`、`Mcp-Name` 等协议维护字段不可覆盖。
-HTTP Header provider 在每次发送请求时求值，Session 复用不影响 Header 更新。
-托管 MCP 使用 Streamable HTTP；直连 MCP 保留 `headersProvider`，stdio 不承载 HTTP Header。
-Streamable HTTP 与 stdio 默认使用 `versionNegotiation: { mode: 'auto' }`，自动协商 MCP `2026-07-28`（modern）协议并在遇到旧版服务端时回退 legacy `initialize` 握手；SSE 固定使用 legacy。如需跳过探测（例如非标 legacy 服务端或高频短生命周期 stdio）或锁定现代协议版本，可显式传入 `versionNegotiation: { mode: 'legacy' }` 或 `{ mode: { pin: '2026-07-28' } }`。
-不要修改共享客户端来切换用户身份。Header 的内容由业务明确选择，不自动透传入站请求头。
-固定 Header 不等于可信身份。完整示例见 [MCP 凭证与 Header](examples/mcp-credentials.ts)。
+创建客户端时配置的 Header 会随工具发现和调用请求发送。SDK 依次合并平台、凭证和自定义 Header。名称不区分大小写，冲突时 SDK 会报错。`Authorization` 和 MCP 协议保留字段不可覆盖。
+
+托管 MCP 使用 Streamable HTTP。直连 MCP 可通过 `headersProvider` 为每次 HTTP 请求提供 Header。stdio 不支持 HTTP Header。
+Streamable HTTP 和 stdio 默认自动协商协议。如需跳过协商，可指定 `versionNegotiation: { mode: 'legacy' }` 或 `versionNegotiation: { mode: { pin: '2026-07-28' } }`。SSE 仅支持旧协议。
+
+请按需传入业务 Header，不要修改共享客户端的固定 Header 来切换用户身份。完整示例见 [MCP 凭证与 Header](examples/mcp-credentials.ts)。
 
 ### 使用自定义资源
 
@@ -286,14 +285,14 @@ npx tsx examples/server.ts
 ## 使用提示
 
 `AgentCoreServer` 在当前执行上下文中保留入站网关设置的 `X-AgentCore-Accessor-WAT`。
-`core.mcp()` 调用平台 MCP 时自动携带该原始值，同一次入站请求内复用 MCP Session，
-不同入站请求隔离，请求结束（包括失败或取消）后关闭 Session。已有网关 `Authorization` 继续保留；
-直连 MCP 不会自动收到平台 WAT。不要把 Accessor JWT、WAT 或 Matrix ID 配成固定 MCP
-Header。自行启动的后台任务或跨进程执行需要显式传播可信请求上下文。
+调用托管 MCP 时，SDK 会携带当前请求的 `X-AgentCore-Accessor-WAT`，并保留网关的 `Authorization`。不同请求的身份相互隔离。直连 MCP 不会自动携带平台 WAT。不要将 Accessor JWT、WAT 或 Matrix ID 配成固定 Header，也不要将自定义 Header 作为身份验证依据。
+
+自行启动的后台任务或跨进程执行需要显式传播可信请求上下文。
+
 `listTools({ headers: { "X-Trace-ID": "..." } })`、`callTool(name, args, { headers: {...} })`
-支持逐次传入业务 Header，不改变 MCP Session；身份、Authorization 和协议 Header 不可覆盖。
-手动管理 `RequestContext` 时，在请求结束后调用 `await context.close()` 释放 Session。
-WAT 兑换、到期恢复和工具权限校验由网关负责，SDK 不会自动重试工具调用。
+传入的业务 Header 仅对本次操作有效。身份、`Authorization` 和协议保留字段不可覆盖。
+手动管理 `RequestContext` 时，在请求结束后调用 `await context.close()` 释放请求资源。
+WAT 兑换、到期恢复和工具权限校验由网关负责。
 
 - 在应用生命周期内复用 Core，退出时调用 `await core.close()`。
 - 模型的工具调用、Responses 和 Embedding 支持情况取决于所选模型。

@@ -14,7 +14,9 @@
 npm install alibabacloud-agentcore-sdk alibabacloud-agentcore-collaboration
 ```
 
-协作包 0.1.6 支持基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`；需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
+协作包 0.1.6 兼容基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`。需要 Node.js 20.3+，使用框架时还需满足该框架的版本要求。
+
+已有 Team 子任务可沿用原接入方式。测试 [Direct 任务](#team-和-workspace-direct) 需要包含 Direct 工具的协作包。Workspace Direct 还需要基础 SDK 和协作包都支持 `taskScope`，并依赖平台授权和 Matrix 转发。
 
 本页使用 LangChain，建议 Node.js 22.22+。请额外安装：
 
@@ -51,6 +53,8 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 
 ## Team 和 Workspace Direct
 
+> **Direct 功能尚未正式发布。** 协作包 `0.1.6` 的发行版不包含 Direct 任务工具，基础 SDK `0.3.0` 的发行版要求任务请求携带 `teamId`。测试本节功能时，建议从同一份包含 Direct 改动的源码构建并安装两个包。本地构建的版本号可能与发行版相同。
+
 两种 `executionMode=direct` 任务使用同一套 Prompt、Tools 和 Skills。自建 Server 需在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。v1 协作头的 `roomKind=task` 支持以下组合。
 
 | 任务范围 | taskScope | teamId | 运行身份 |
@@ -58,7 +62,7 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 | Team | 省略或 `team` | 必须提供团队名 | 该团队中的 Worker |
 | Workspace | `workspace` | 省略或 null | 有 Matrix 身份且被指定执行的 Agent |
 
-缺少范围和团队、范围冲突等请求会被拒绝。旧基础 SDK 可继续执行 Team 任务，无法解析无团队任务。无需改变已有的 Worker 初始化及调用方式。
+同时缺少 `taskScope` 和 `teamId`，或两者冲突时，SDK 会拒绝请求。使用支持 Direct 的协作包时，旧基础 SDK 可继续处理带 `teamId` 的 Team 任务。已有的 Worker 初始化及调用方式保持不变。
 
 Workspace 仍需挂载 `teams.yaml`，提供 `spec.self.matrixUserId` 和 `spec.matrix.tokenEnv`，允许 `spec.teams: []`。即使 Agent 已加入团队，`agentteams_get_team_context` 也只返回自身和空团队列表。任务读写会核对 Task Service 中的房间、任务范围和执行人。禁止查询其他任务、访问子任务、同步团队文件或使用房间文件工具。交付物使用任务文件工具。实际投递需要平台授权和 Matrix 转发支持。
 

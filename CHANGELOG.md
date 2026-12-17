@@ -1,10 +1,14 @@
 # Release notes
 
-## 未发布
+## SDK 0.3.1 — 2026-12-17
 
-- 基础 SDK 在 v1 协作上下文中支持显式 `taskScope`，兼容原有带 `teamId` 的任务请求。
-- 协作包为 Team 和 Workspace Direct 复用任务工具及 `task-execution`。Workspace 仅开放当前房间中分配给自己的任务，需配合新版基础 SDK 和平台授权。
-- 只升级基础 SDK 时，旧协作包在 Workspace 任务中无法读取团队信息或访问团队文件。原有 Team 子任务调用方式保持不变。
+- v1 协作上下文新增 `taskScope`，兼容原有带 `teamId` 的任务请求。ESM 和 CommonJS 入口共享同一请求的协作上下文。
+- 旧协作包在 Workspace 任务中无法读取团队信息或访问团队文件。自定义工具需显式声明支持 Workspace 任务才能读取这类上下文。
+
+## Collaboration 0.1.7 — 2026-12-17
+
+- Worker 可使用任务工具及 `task-execution` Skill 处理 Team 和 Workspace Direct 任务，支持开始任务、报告进度、上传文件和提交结果。原有 Team 子任务调用方式保持不变。
+- Workspace Direct 仅开放当前房间中分配给自己的任务，需搭配基础 SDK `0.3.1` 或更高版本，并由平台开通相应授权和 Matrix 转发。
 
 ## SDK 0.3.0 — 2026-12-16
 

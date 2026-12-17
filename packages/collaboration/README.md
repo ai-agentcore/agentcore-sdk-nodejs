@@ -14,7 +14,9 @@
 npm install alibabacloud-agentcore-sdk alibabacloud-agentcore-collaboration
 ```
 
-协作包 0.1.6 支持基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`；需要 Node.js 20.3+。同时使用框架时，还需满足该框架的版本要求。
+协作包 0.1.6 兼容基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`。需要 Node.js 20.3+，使用框架时还需满足该框架的版本要求。
+
+已有 Team 子任务可沿用原接入方式。测试 [Direct 任务](#team-和-workspace-direct) 需要包含 Direct 工具的协作包。Workspace Direct 还需要基础 SDK 和协作包都支持 `taskScope`，并依赖平台授权和 Matrix 转发。
 
 本页使用 LangChain，建议 Node.js 22.22+。请额外安装：
 
@@ -27,7 +29,7 @@ npm install langchain@^1 @langchain/core@^1 @langchain/langgraph@^1 \
 
 ## 使用
 
-先在 AgentCore 中为 Agent 配置团队和 Worker 角色，再将协作指令、工具及 Skill 加入 Agent：
+在 AgentCore 中配置协作身份。团队场景还需配置 Worker 角色。按以下方式将协作指令、工具及 Skill 加入 Agent。
 
 ```typescript
 import { AgentCore } from 'alibabacloud-agentcore-sdk';
@@ -48,6 +50,32 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 协作指令只补充能力和操作规则，不覆盖应用身份。普通请求按应用原有方式处理；收到任务分配或修订通知时进入任务流程。尚未配置团队和 Matrix 身份时，允许初始化 Worker，但团队操作返回未配置团队的错误；后续配置更新可被读取，无需重建 Worker。
 
 建议通过 `AgentCoreServer` 接收协作任务；自建服务器需要使用 `worker.requestContext(headers, callback)` 包围完整的 Agent 执行，并确保请求来自受信任的调用方。
+
+## Team 和 Workspace Direct
+
+> **Direct 功能尚未正式发布。** 协作包 `0.1.6` 的发行版不包含 Direct 任务工具，基础 SDK `0.3.0` 的发行版要求任务请求携带 `teamId`。测试本节功能时，建议从同一份包含 Direct 改动的源码构建并安装两个包。本地构建的版本号可能与发行版相同。
+
+两种 `executionMode=direct` 任务使用同一套 Prompt、Tools 和 Skills。自建 Server 需在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。v1 协作头的 `roomKind=task` 支持以下组合。
+
+| 任务范围 | taskScope | teamId | 运行身份 |
+| --- | --- | --- | --- |
+| Team | 省略或 `team` | 必须提供团队名 | 该团队中的 Worker |
+| Workspace | `workspace` | 省略或 null | 有 Matrix 身份且被指定执行的 Agent |
+
+同时缺少 `taskScope` 和 `teamId`，或两者冲突时，SDK 会拒绝请求。使用支持 Direct 的协作包时，旧基础 SDK 可继续处理带 `teamId` 的 Team 任务。已有的 Worker 初始化及调用方式保持不变。
+
+只升级基础 SDK 时，旧协作包（如已发布的 `0.1.6`）在 Workspace 任务中调用协作工具会收到 `COLLABORATION_TASK_UNAUTHORIZED`，不会返回团队信息或自动选择唯一团队。只升级协作包时，旧基础 SDK 会在解析无团队的任务请求时拒绝该请求。
+
+新版 Worker 已处理 Workspace 隔离。自行调用 `currentCollaborationContext` 的工具只有在实现相同隔离规则后，才应使用 `currentCollaborationContext(false, { supportsWorkspaceTasks: true })`。第一个参数为 `false` 允许在没有上下文时返回 `undefined`。如果当前为 Workspace 任务且调用方未声明支持，读取仍会抛出 `CollaborationTaskUnauthorizedError`。
+
+Workspace 仍需挂载 `teams.yaml`，提供 `spec.self.matrixUserId` 和 `spec.matrix.tokenEnv`，允许 `spec.teams: []`。即使 Agent 已加入团队，`agentteams_get_team_context` 也只返回自身和空团队列表。任务读写会核对 Task Service 中的房间、任务范围和执行人。禁止查询其他任务、访问子任务、同步团队文件或使用房间文件工具。交付物使用任务文件工具。实际投递需要平台授权和 Matrix 转发支持。
+
+将平台转发的当前消息交给模型，保留通知类型、任务 ID 和评审意见。应用复用同一组 Worker 工具和 Skill，无需按通知类型分发。模型按 `task-execution` 读取完整要求。
+
+- Direct 任务通过 `agentteams_get_task` 读取 `taskContent` 和 `description`。
+- 子任务先通过 `agentteams_get_subtask` 读取 `description`、`specPath` 和 `metadata`，再用返回的 `taskId` 查询父任务作为上下文。
+
+新分配的 Direct 任务需核实执行人，在开始工作前调用 `agentteams_start_task`。按需调用 `agentteams_report_task_progress`、`agentteams_write_task_file`、`agentteams_write_task_file_from_path`。执行结束时调用 `agentteams_submit_task_result`，缺少必要信息时调用 `agentteams_block_task`，不可恢复的执行错误使用 `agentteams_fail_task`。评审退回、恢复或重试时重新查询任务，在 running 状态下继续。SDK 不启动后台心跳。模型和框架需要支持多轮工具调用。
 
 ## 使用自己的 Server
 

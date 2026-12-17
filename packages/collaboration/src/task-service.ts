@@ -32,6 +32,26 @@ export class TaskServiceClient {
   close(): void { this.lifetime.abort(); }
   getTask(snapshot: TeamsSnapshot, taskId: string): Promise<unknown> { return this.request(snapshot, 'GET', `/v1/tasks/${id(taskId)}`); }
   listTasks(snapshot: TeamsSnapshot, options: TaskListOptions = {}): Promise<unknown> { return this.request(snapshot, 'GET', '/v1/tasks', { query: { ...options, limit: options.limit ?? 100 } }); }
+  startTask(snapshot: TeamsSnapshot, taskId: string, eventId: string): Promise<unknown> {
+    return this.postTask(snapshot, taskId, 'start', eventId, {});
+  }
+  reportTaskProgress(snapshot: TeamsSnapshot, taskId: string, content: Record<string, unknown>, eventId: string): Promise<unknown> {
+    return this.postTask(snapshot, taskId, 'events', eventId, { type: 'task_progressed', content });
+  }
+  blockTask(snapshot: TeamsSnapshot, taskId: string, reason: string, eventId: string, evidence?: Record<string, unknown>): Promise<unknown> {
+    return this.postTask(snapshot, taskId, 'block', eventId, { content: { reason, evidence } });
+  }
+  failTask(snapshot: TeamsSnapshot, taskId: string, reason: string, eventId: string, evidence?: Record<string, unknown>): Promise<unknown> {
+    return this.postTask(snapshot, taskId, 'fail', eventId, { content: { reason, evidence } });
+  }
+  submitTaskResult(snapshot: TeamsSnapshot, taskId: string, summary: string, fileRefs: readonly string[], eventId: string): Promise<unknown> {
+    return this.postTask(snapshot, taskId, 'results', eventId, { summary, fileRefs: [...fileRefs] });
+  }
+  private postTask(snapshot: TeamsSnapshot, taskId: string, action: string, eventId: string, fields: Record<string, unknown>): Promise<unknown> {
+    const body = { ...fields, relatedRoomMessageId: eventId };
+    return this.request(snapshot, 'POST', `/v1/tasks/${id(taskId)}/${action}`,
+      { body, key: idempotencyKey('task-' + action, taskId, eventId, body) });
+  }
   getSubtask(snapshot: TeamsSnapshot, subtaskId: string): Promise<unknown> { return this.request(snapshot, 'GET', `/v1/sub-tasks/${id(subtaskId)}`); }
   listSubtasks(snapshot: TeamsSnapshot, options: { taskId?: string; status?: string; assignedTo?: string } = {}): Promise<unknown> { return this.request(snapshot, 'GET', '/v1/sub-tasks', { query: options }); }
   ackSubtask(snapshot: TeamsSnapshot, subtaskId: string, eventId: string): Promise<unknown> {
@@ -65,6 +85,12 @@ export class TaskServiceClient {
   }
   async downloadSubtaskFileToPath(snapshot: TeamsSnapshot, subtaskId: string, fileRef: string, destination: string): Promise<number> {
     return this.downloadReference(await this.getSubtaskFileDownloadRef(snapshot, subtaskId, fileRef), destination);
+  }
+  writeTaskFile(snapshot: TeamsSnapshot, taskId: string, path: string, content: Uint8Array, contentType = 'application/octet-stream'): Promise<unknown> {
+    return this.upload(snapshot, `/v1/tasks/${id(taskId)}/files`, path, new Blob([Uint8Array.from(content)], { type: contentType }), basename(path));
+  }
+  async writeTaskFileFromPath(snapshot: TeamsSnapshot, taskId: string, path: string, source: string, contentType = 'application/octet-stream'): Promise<unknown> {
+    return this.upload(snapshot, `/v1/tasks/${id(taskId)}/files`, path, await fileBlob(source, contentType), basename(source));
   }
   writeSubtaskFile(snapshot: TeamsSnapshot, subtaskId: string, path: string, content: Uint8Array, contentType = 'application/octet-stream'): Promise<unknown> {
     return this.upload(snapshot, `/v1/sub-tasks/${id(subtaskId)}/files`, path, new Blob([Uint8Array.from(content)], { type: contentType }), basename(path));

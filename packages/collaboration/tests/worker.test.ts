@@ -48,7 +48,7 @@ async function setup() {
 
 it('exposes exactly the Worker tool surface and bundled skills, without Manager operations or credentials', async () => {
   const { worker, call, directory } = await setup();
-  expect(worker.tools()).toHaveLength(26); expect(new Set(worker.tools().map(t => t.name)).size).toBe(26);
+  expect(worker.tools()).toHaveLength(33); expect(new Set(worker.tools().map(t => t.name)).size).toBe(33);
   expect(worker.tools().some(t => /create_task|assign_subtask|approve/.test(t.name))).toBe(false);
   const skills = await worker.skills(); expect(skills.map(s => s.name)).toEqual(['file-sharing', 'room-files', 'task-execution']);
   expect(skills.every(s => s.instruction.length > 300 && s.files.includes('SKILL.md'))).toBe(true);
@@ -60,6 +60,22 @@ it('exposes exactly the Worker tool surface and bundled skills, without Manager 
   expect(team).toMatchObject({ ok: true, data: { member: { name: 'worker', runtimeName: 'runtime', matrixUserId: '@worker:server' } } });
   const roster = JSON.stringify(team);
   expect(roster).toContain('@worker:server'); expect(roster).not.toMatch(/MATRIX_TOKEN|hidden-token|tokenEnv/);
+});
+
+it('guides Workers to reload full requirements and revision feedback for each assignment type', async () => {
+  const { worker } = await setup();
+  const prompt = worker.composePrompt('Application instructions.');
+  const skill = (await worker.skills()).find(s => s.name === 'task-execution')!;
+  for (const tool of ['agentteams_get_task', 'agentteams_get_subtask']) {
+    expect(prompt).toContain(tool);
+    expect(skill.instruction).toContain(tool);
+  }
+  for (const field of ['taskContent', 'description', 'specPath', 'metadata', 'fileRefs']) {
+    expect(skill.instruction).toContain(field);
+  }
+  for (const event of ['task_revision_required', 'review_rejected', 'subtask_revision_requested']) {
+    expect(skill.instruction).toContain(event);
+  }
 });
 
 it('requires trusted Task Room context on all state and file writes, but allows read-only use outside a turn', async () => {

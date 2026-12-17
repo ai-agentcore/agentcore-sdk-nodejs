@@ -4,6 +4,7 @@
 
 - 基础 SDK 在 v1 协作上下文中支持显式 `taskScope`，兼容原有带 `teamId` 的任务请求。
 - 协作包为 Team 和 Workspace Direct 复用任务工具及 `task-execution`。Workspace 仅开放当前房间中分配给自己的任务，需配合新版基础 SDK 和平台授权。
+- 只升级基础 SDK 时，旧协作包在 Workspace 任务中无法读取团队信息或访问团队文件。原有 Team 子任务调用方式保持不变。
 
 ## SDK 0.3.0 — 2026-12-16
 

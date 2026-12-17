@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect } from 'node:util';
-import { CollaborationContextError, CollaborationContextRequiredError } from './errors';
+import { CollaborationContextError, CollaborationContextRequiredError, CollaborationTaskUnauthorizedError } from './errors';
 
 export type TaskScope = 'team' | 'workspace';
 
@@ -22,12 +22,27 @@ export class CollaborationTurnContext {
   [inspect.custom](): string { return 'CollaborationTurnContext(<redacted>)'; }
   toJSON(): string { return this[inspect.custom](); }
 }
-const context = new AsyncLocalStorage<CollaborationTurnContext | undefined>();
-export function currentCollaborationContext(required?: true): CollaborationTurnContext;
-export function currentCollaborationContext(required: false): CollaborationTurnContext | undefined;
-export function currentCollaborationContext(required = true): CollaborationTurnContext | undefined {
+
+// The server and addon can load different ESM/CJS entry points in the same process.
+// Share the storage, never a particular request or a reader's capabilities.
+const storageKey = Symbol.for('alibabacloud-agentcore-sdk.collaboration.context.v1');
+type ContextStorage = AsyncLocalStorage<CollaborationTurnContext | undefined>;
+const registry = globalThis as typeof globalThis & { [storageKey]?: ContextStorage };
+const context = registry[storageKey] ??= new AsyncLocalStorage<CollaborationTurnContext | undefined>();
+
+export interface CollaborationContextReadOptions {
+  /** Set only when the caller enforces Workspace isolation without a Team fallback. */
+  readonly supportsWorkspaceTasks: boolean;
+}
+export function currentCollaborationContext(required?: true, options?: CollaborationContextReadOptions): CollaborationTurnContext;
+export function currentCollaborationContext(required: false, options?: CollaborationContextReadOptions): CollaborationTurnContext | undefined;
+export function currentCollaborationContext(required = true, options?: CollaborationContextReadOptions): CollaborationTurnContext | undefined {
   const value = context.getStore();
   if (!value && required) throw new CollaborationContextRequiredError('No collaboration request context is active.');
+  // Legacy tools can expose teams even without a context. An optional read must also fail closed.
+  if (value?.taskScope === 'workspace' && options?.supportsWorkspaceTasks !== true) {
+    throw new CollaborationTaskUnauthorizedError('Workspace Tasks require a Workspace-aware reader. Upgrade the collaboration package.');
+  }
   return value;
 }
 export function useCollaborationContext<T>(value: CollaborationTurnContext | undefined, callback: () => T): T { return context.run(value, callback); }

@@ -50,7 +50,7 @@ export class WorkerCollaboration {
           validate(input, properties, required);
           const snapshot = await (this.teams instanceof TeamsProvider ? this.teams.snapshot() : this.teams());
           if (!snapshot) throw new CollaborationDisabledError('Collaboration is not enabled for this Agent.');
-          const context = currentCollaborationContext(false);
+          const context = currentCollaborationContext(false, { supportsWorkspaceTasks: true });
           // Tools can be created once and shared across concurrent requests. Authorize at invocation.
           const workspace = context?.taskScope === 'workspace';
           if (workspace) {

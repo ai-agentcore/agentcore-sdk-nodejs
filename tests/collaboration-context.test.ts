@@ -1,6 +1,7 @@
 import { inspect } from 'node:util';
 import { expect, it } from 'vitest';
-import { CollaborationContextError, CollaborationContextRequiredError, bindCollaborationContext, currentCollaborationContext, parseCollaborationContext } from '../src/collaboration';
+import { CollaborationContextError, CollaborationContextRequiredError, CollaborationTaskUnauthorizedError,
+  bindCollaborationContext, currentCollaborationContext, parseCollaborationContext } from '../src/collaboration';
 import { AgentCoreServer, AgentEvent, EventType } from '../src/server';
 
 const payload = { version: 1, teamId: 'team-a', roomKind: 'task', roomId: '!task:server', eventId: '$event' };
@@ -46,15 +47,33 @@ it('isolates nested and concurrent request contexts and restores after failure',
   })));
   expect(currentCollaborationContext(false)).toBeUndefined(); expect(() => currentCollaborationContext()).toThrow(CollaborationContextRequiredError);
 });
+it('requires each reader to support Workspace Tasks, including optional reads', () => {
+  bindCollaborationContext(headers({ ...payload, taskScope: 'workspace', teamId: undefined }), () => {
+    expect(() => currentCollaborationContext(false)).toThrow(CollaborationTaskUnauthorizedError);
+    expect(currentCollaborationContext(false, { supportsWorkspaceTasks: true })?.taskScope).toBe('workspace');
+    expect(() => currentCollaborationContext()).toThrow(CollaborationTaskUnauthorizedError);
+    expect(() => currentCollaborationContext(false, { supportsWorkspaceTasks: false })).toThrow(CollaborationTaskUnauthorizedError);
+    bindCollaborationContext(headers(), () => expect(currentCollaborationContext(false)?.teamId).toBe('team-a'));
+    expect(() => currentCollaborationContext(false)).toThrow(CollaborationTaskUnauthorizedError);
+  });
+  expect(currentCollaborationContext(false)).toBeUndefined();
+});
+it.each(['dm', 'group'])('preserves legacy reads for a %s without a Team', roomKind => {
+  bindCollaborationContext(headers({ ...payload, roomKind, teamId: undefined }), () => {
+    expect(currentCollaborationContext().roomKind).toBe(roomKind);
+    expect(currentCollaborationContext(false)?.taskScope).toBeUndefined();
+  });
+});
 it.each(['agui', 'openai'])('binds collaboration through the %s HTTP handler and async iterator', async protocol => {
+  const readContext = () => currentCollaborationContext(true, { supportsWorkspaceTasks: true });
   const observed: string[] = []; let invoked = 0;
   const server = new AgentCoreServer({ invoke: async function* () {
     invoked++;
     try {
-      const event = currentCollaborationContext().eventId;
-      await new Promise(resolve => setTimeout(resolve, 5)); expect(currentCollaborationContext().eventId).toBe(event);
-      observed.push(currentCollaborationContext().taskScope + ':' + event); yield new AgentEvent(EventType.TEXT, { delta: event });
-    } finally { observed.push('closed:' + currentCollaborationContext().eventId); }
+      const event = readContext().eventId;
+      await new Promise(resolve => setTimeout(resolve, 5)); expect(readContext().eventId).toBe(event);
+      observed.push(readContext().taskScope + ':' + event); yield new AgentEvent(EventType.TEXT, { delta: event });
+    } finally { observed.push('closed:' + readContext().eventId); }
   } });
   const url = await server.start({ hostname: '127.0.0.1', port: 0 });
   try {

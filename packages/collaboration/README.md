@@ -64,6 +64,10 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 
 同时缺少 `taskScope` 和 `teamId`，或两者冲突时，SDK 会拒绝请求。使用支持 Direct 的协作包时，旧基础 SDK 可继续处理带 `teamId` 的 Team 任务。已有的 Worker 初始化及调用方式保持不变。
 
+只升级基础 SDK 时，旧协作包（如已发布的 `0.1.6`）在 Workspace 任务中调用协作工具会收到 `COLLABORATION_TASK_UNAUTHORIZED`，不会返回团队信息或自动选择唯一团队。只升级协作包时，旧基础 SDK 会在解析无团队的任务请求时拒绝该请求。
+
+新版 Worker 已处理 Workspace 隔离。自行调用 `currentCollaborationContext` 的工具只有在实现相同隔离规则后，才应使用 `currentCollaborationContext(false, { supportsWorkspaceTasks: true })`。第一个参数为 `false` 允许在没有上下文时返回 `undefined`。如果当前为 Workspace 任务且调用方未声明支持，读取仍会抛出 `CollaborationTaskUnauthorizedError`。
+
 Workspace 仍需挂载 `teams.yaml`，提供 `spec.self.matrixUserId` 和 `spec.matrix.tokenEnv`，允许 `spec.teams: []`。即使 Agent 已加入团队，`agentteams_get_team_context` 也只返回自身和空团队列表。任务读写会核对 Task Service 中的房间、任务范围和执行人。禁止查询其他任务、访问子任务、同步团队文件或使用房间文件工具。交付物使用任务文件工具。实际投递需要平台授权和 Matrix 转发支持。
 
 将平台转发的当前消息交给模型，保留通知类型、任务 ID 和评审意见。应用复用同一组 Worker 工具和 Skill，无需按通知类型分发。模型按 `task-execution` 读取完整要求。

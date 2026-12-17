@@ -8,15 +8,13 @@
 
 ## 安装
 
-公开发行版的安装方式（可用版本以正式发布为准）：
-
 ```bash
 npm install alibabacloud-agentcore-sdk alibabacloud-agentcore-collaboration
 ```
 
-协作包 0.1.6 兼容基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`。需要 Node.js 20.3+，使用框架时还需满足该框架的版本要求。
+协作包 0.1.7 兼容基础 SDK `^0.1.6 || ^0.2.0 || ^0.3.0`。需要 Node.js 20.3+，使用框架时还需满足该框架的版本要求。
 
-已有 Team 子任务可沿用原接入方式。测试 [Direct 任务](#team-和-workspace-direct) 需要包含 Direct 工具的协作包。Workspace Direct 还需要基础 SDK 和协作包都支持 `taskScope`，并依赖平台授权和 Matrix 转发。
+已有 Team 子任务可沿用原接入方式。使用 [Direct 任务](#team-和-workspace-direct) 时，请安装协作包 `0.1.7` 或更高版本。Workspace Direct 还需要基础 SDK `0.3.1` 或更高版本，并由平台开通相应授权和 Matrix 转发。
 
 本页使用 LangChain，建议 Node.js 22.22+。请额外安装：
 
@@ -52,8 +50,6 @@ const agentTools = tools([...worker.tools(), ...skillTools(await worker.skills()
 建议通过 `AgentCoreServer` 接收协作任务；自建服务器需要使用 `worker.requestContext(headers, callback)` 包围完整的 Agent 执行，并确保请求来自受信任的调用方。
 
 ## Team 和 Workspace Direct
-
-> **Direct 功能尚未正式发布。** 协作包 `0.1.6` 的发行版不包含 Direct 任务工具，基础 SDK `0.3.0` 的发行版要求任务请求携带 `teamId`。测试本节功能时，建议从同一份包含 Direct 改动的源码构建并安装两个包。本地构建的版本号可能与发行版相同。
 
 两种 `executionMode=direct` 任务使用同一套 Prompt、Tools 和 Skills。自建 Server 需在可信平台入口绑定请求上下文，禁止接收公网客户端自填的协作头。v1 协作头的 `roomKind=task` 支持以下组合。
 

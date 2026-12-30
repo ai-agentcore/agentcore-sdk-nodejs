@@ -1,5 +1,9 @@
 # Release notes
 
+## SDK 0.3.2 — 2026-12-30
+
+- 托管 Skill 的下载和归档读取上限从 10 MiB 提高到 30 MiB。解压后或从本地目录加载时，单个 Skill 的文件总大小上限从 10 MiB 提高到 50 MiB。
+
 ## SDK 0.3.1 — 2026-12-17
 
 - v1 协作上下文新增 `taskScope`，兼容原有带 `teamId` 的任务请求。ESM 和 CommonJS 入口共享同一请求的协作上下文。

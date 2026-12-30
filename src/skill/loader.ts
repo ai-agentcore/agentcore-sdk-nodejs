@@ -7,8 +7,8 @@ import type { SkillArtifact } from '../controlplane/client';
 import { ConfigError, ResourceNotConfiguredError } from '../errors';
 import { nullLogger, type Logger } from '../logging';
 import { ResourceDefaults } from '../resource-defaults';
+import { MAX_SKILL_ARCHIVE_BYTES, MAX_SKILL_CONTENT_BYTES } from './limits';
 
-const MAX_BYTES = 10 * 1024 * 1024;
 const METADATA = '.agentcore-skill.json';
 const writes = new Map<string, Promise<void>>();
 export interface Skill {
@@ -99,8 +99,11 @@ function component(value: string, label: string): void {
 function safePath(path: string): void {
   if (!path || /[\\:\0]/.test(path) || posix.isAbsolute(path) || path !== posix.normalize(path) || path.split('/').some((part) => part === '.' || part === '..') || path === METADATA) throw new ConfigError('managed Skill contains an unsafe resource path');
 }
-export async function unpackArchive(archive: Uint8Array, name?: string, maxBytes = MAX_BYTES): Promise<Map<string, Buffer>> {
-  if (!archive.length || archive.length > maxBytes) throw new ConfigError('Resource archive exceeds the size limit');
+export async function unpackArchive(archive: Uint8Array, name?: string, maxBytes?: number): Promise<Map<string, Buffer>> {
+  const archiveLimit = maxBytes ?? MAX_SKILL_ARCHIVE_BYTES;
+  const contentLimit = maxBytes ?? MAX_SKILL_CONTENT_BYTES;
+  if (!archive.length) throw new ConfigError('Resource archive is empty');
+  if (archive.length > archiveLimit) throw new ConfigError(`Resource archive exceeds the ${archiveLimit / 1024 / 1024} MiB size limit`);
   try {
     const zip = await new Promise<ZipFile>((accept, reject) => fromBuffer(Buffer.from(archive), { lazyEntries: true, strictFileNames: true }, (error, value) => error ? reject(error) : accept(value)));
     const files = new Map<string, Buffer>(); let total = 0;
@@ -113,10 +116,10 @@ export async function unpackArchive(archive: Uint8Array, name?: string, maxBytes
         const path = name === undefined ? entry.fileName : entry.fileName.slice(name.length + 1); safePath(path);
         if (files.has(path)) throw new ConfigError('managed Skill package contains a duplicate path');
         if (((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) throw new ConfigError('Skill directories must not contain symbolic links');
-        if (entry.uncompressedSize > maxBytes - total) throw new ConfigError('Resource content exceeds the size limit');
+        if (entry.uncompressedSize > contentLimit - total) throw new ConfigError(`Resource content exceeds the ${contentLimit / 1024 / 1024} MiB size limit`);
         const stream = await new Promise<NodeJS.ReadableStream>((resolve, reject) => zip.openReadStream(entry, (error, stream) => error ? reject(error) : resolve(stream)));
         const chunks: Buffer[] = [];
-        for await (const chunk of stream) { const data = Buffer.from(chunk); total += data.length; if (total > maxBytes) throw new ConfigError('Resource content exceeds the size limit'); chunks.push(data); }
+        for await (const chunk of stream) { const data = Buffer.from(chunk); total += data.length; if (total > contentLimit) throw new ConfigError(`Resource content exceeds the ${contentLimit / 1024 / 1024} MiB size limit`); chunks.push(data); }
         files.set(path, Buffer.concat(chunks));
       })().then(() => zip.readEntry(), (error) => { zip.close(); reject(error); }); });
       zip.readEntry();
@@ -165,7 +168,7 @@ async function loadDirectory(root: string, sourceFiles?: readonly string[]): Pro
       if (entry.isSymbolicLink()) throw new ConfigError('Skill directories must not contain symbolic links');
       const name = prefix + entry.name;
       if (entry.isDirectory()) await walk(join(directory, entry.name), `${name}/`);
-      else if (entry.isFile() && entry.name !== METADATA) { total += (await lstat(join(directory, entry.name))).size; if (total > MAX_BYTES) throw new ConfigError('Skill content exceeds the 10 MiB size limit'); files.push(name); }
+      else if (entry.isFile() && entry.name !== METADATA) { total += (await lstat(join(directory, entry.name))).size; if (total > MAX_SKILL_CONTENT_BYTES) throw new ConfigError(`Skill content exceeds the ${MAX_SKILL_CONTENT_BYTES / 1024 / 1024} MiB size limit`); files.push(name); }
     }
   }
   if (sourceFiles) {

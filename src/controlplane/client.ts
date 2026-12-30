@@ -7,6 +7,7 @@ import { ConfigError, InvocationError, MCPServerNotFoundError, ModelConnectionNo
 import { readBytes } from '../http';
 import { nullLogger, type Logger } from '../logging';
 import { httpUrl, requiredString } from '../runtime/config';
+import { MAX_SKILL_ARCHIVE_BYTES } from '../skill/limits';
 
 // The generated package is CJS: native ESM sees module.exports as the default.
 const GeneratedClient = typeof Client === 'function' ? Client : (Client as unknown as { default: typeof Client }).default;
@@ -268,7 +269,7 @@ export class AgentCoreControlPlane {
     }
   }
 
-  private async downloadSkill(value: string, resource = 'Skill', maxBytes = 10 * 1024 * 1024): Promise<Uint8Array> {
+  private async downloadSkill(value: string, resource = 'Skill', maxBytes = MAX_SKILL_ARCHIVE_BYTES): Promise<Uint8Array> {
     let original: URL;
     try { original = new URL(value); } catch { throw new ConfigError('AgentCore returned an invalid Skill download URL'); }
     if (!['http:', 'https:'].includes(original.protocol) || original.username || original.password) throw new ConfigError('AgentCore returned an invalid Skill download URL');

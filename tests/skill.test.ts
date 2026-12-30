@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, stat, truncate, realpath, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ZipFile } from 'yazl';
@@ -10,9 +10,9 @@ import { httpServer } from './helpers';
 const dirs: string[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
 async function directory() { const dir = await mkdtemp(join(tmpdir(), 'agentcore-skill-')); dirs.push(dir); return dir; }
-async function archive(files: Record<string, string | Buffer>) {
+async function archive(files: Record<string, string | Buffer>, compress = true) {
   const zip = new ZipFile();
-  for (const [name, content] of Object.entries(files)) zip.addBuffer(Buffer.from(content), name);
+  for (const [name, content] of Object.entries(files)) zip.addBuffer(Buffer.from(content), name, { compress });
   const chunks: Buffer[] = [];
   const result = new Promise<Buffer>((resolve, reject) => { zip.outputStream.on('data', (c: Buffer) => chunks.push(c)); zip.outputStream.on('end', () => resolve(Buffer.concat(chunks))); zip.outputStream.on('error', reject); });
   zip.end(); return result;
@@ -54,6 +54,37 @@ it('downloads via the real control-plane API with explicit AK and materializes t
   } finally { await core.close(); await endpoint.close(); }
 });
 
+it('enforces the 30 MiB archive limit on chunked Skill downloads', async () => {
+  const limit = 30 * 1024 * 1024;
+  const build = (size: number) => archive({ 'test/SKILL.md': 'x', 'test/data': Buffer.alloc(size) }, false);
+  const size = limit - (await build(0)).length;
+  const data = await build(size);
+  const endpoint = await httpServer((req, res) => {
+    if (req.url === '/archive') { res.write(data); res.end(); }
+    else if (req.url === '/oversize') { res.write(data); res.end('x'); }
+    else res.end(JSON.stringify({ data: endpoint.url + (req.url!.includes('/v2/') ? '/oversize' : '/archive') }));
+  });
+  const core = new AgentCore({ workspaceId: 'ws-test', regionId: 'cn-hangzhou', controlPlaneEndpoint: endpoint.url,
+    skillWorkspaceDir: await directory(), accessKeyCredential: new AccessKeyCredential({ accessKeyId: 'test-ak', accessKeySecret: 'test-sk' }) });
+  try {
+    const skill = await core.skills.managed('test', { version: 'v1' });
+    expect((await stat(join(skill.root, 'data'))).size).toBe(size);
+    await expect(core.skills.managed('test', { version: 'v2' })).rejects.toThrow('31457280');
+  } finally { await core.close(); await endpoint.close(); }
+});
+
+it('checks the 50 MiB cumulative limit on extraction and directory load', async () => {
+  const limit = 50 * 1024 * 1024;
+  const build = (size: number) => archive({ 'test/SKILL.md': 'x', 'test/data': Buffer.alloc(size) });
+  const skills = new Skills({ workspaceDir: await directory(), runtime: async () => ({ workspaceId: 'ws',
+    provider: { getSkill: async (_, version) => ({ version: version!, archive: await build(version === 'v1' ? limit - 1 : limit) }) } }) });
+  const skill = await skills.managed('test', { version: 'v1' });
+  expect(await skills.local(skill.root)).toHaveLength(1);
+  await truncate(join(skill.root, 'data'), limit);
+  await expect(skills.local(skill.root)).rejects.toThrow('50 MiB');
+  await expect(skills.managed('test', { version: 'v2' })).rejects.toThrow('50 MiB');
+});
+
 it('pins latest in process but retries failed loads', async () => {
   const data = await archive({ 'test/SKILL.md': 'Instructions' }); let attempts = 0;
   const skills = new Skills({ workspaceDir: await directory(), runtime: async () => ({ workspaceId: 'ws', provider: { getSkill: async () => { if (++attempts === 1) throw new Error('temporary'); return { version: 'v2', archive: data }; } } }) });
@@ -66,7 +97,6 @@ it.each([
   ['foreign root', { 'test/SKILL.md': 'instructions', 'other/file': 'no' }],
   ['reserved metadata', { 'test/SKILL.md': 'instructions', 'test/.agentcore-skill.json': '{}' }],
   ['colliding path', { 'test/SKILL.md': 'instructions', 'test/file': 'a', 'test/file/child': 'b' }],
-  ['expanded size', { 'test/SKILL.md': 'instructions', 'test/large': Buffer.alloc(10 * 1024 * 1024) }],
 ])('rejects invalid managed packages: %s', async (_label, files) => {
   const data = await archive(files);
   const skills = new Skills({ workspaceDir: await directory(), runtime: async () => ({ workspaceId: 'ws', provider: { getSkill: async () => ({ version: 'v1', archive: data }) } }) });
